@@ -11,6 +11,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+from collections.abc import Sequence
+from typing import Optional
+
 from absl import flags
 
 # GCP
@@ -58,6 +61,16 @@ CSM_SERVER_IMAGE_CANONICAL = flags.DEFINE_string(
 CLIENT_IMAGE = flags.DEFINE_string(
     "client_image", default=None, help="Client Docker image name"
 )
+CLIENT_IMAGES = flags.DEFINE_list(
+    "client_images",
+    default=[],
+    help=(
+        "Optional comma-separated list of lang=image pairs for multi-client"
+        " fan-out against a single test server (e.g."
+        " cpp=us-docker.pkg.dev/.../cpp-client:master,java=...). When set,"
+        " takes precedence over --client_image in multi-client tests."
+    ),
+)
 DEBUG_USE_PORT_FORWARDING = flags.DEFINE_bool(
     "debug_use_port_forwarding",
     default=False,
@@ -79,9 +92,45 @@ flags.mark_flags_as_required(
         "kube_context",
         "td_bootstrap_image",
         "server_image",
-        "client_image",
     ]
 )
+flags.register_multi_flags_validator(
+    ["client_image", "client_images"],
+    lambda values: bool(values["client_image"] or values["client_images"]),
+    message="Either --client_image or --client_images must be set.",
+)
+
+
+def parse_client_images(
+    raw_entries: Sequence[str],
+    fallback_client_image: Optional[str] = None,
+) -> dict[str, str]:
+    """Parses --client_images entries (lang=image) into an ordered mapping."""
+    if not raw_entries:
+        if fallback_client_image:
+            return {"default": fallback_client_image}
+        return {}
+
+    parsed: dict[str, str] = {}
+    for entry in raw_entries:
+        if "=" not in entry:
+            raise ValueError(
+                f"Invalid --client_images entry {entry!r}; expected lang=image."
+            )
+        lang, image = entry.split("=", 1)
+        lang = lang.strip().lower()
+        image = image.strip()
+        if not lang or not image:
+            raise ValueError(
+                f"Invalid --client_images entry {entry!r}; both lang and image"
+                " must be non-empty."
+            )
+        if lang in parsed:
+            raise ValueError(
+                f"Duplicate language {lang!r} in --client_images."
+            )
+        parsed[lang] = image
+    return parsed
 
 
 def require_secondary_context(filename: str):

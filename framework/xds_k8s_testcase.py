@@ -13,6 +13,7 @@
 # limitations under the License.
 import abc
 from collections.abc import Sequence
+from concurrent import futures
 import contextlib
 import datetime as dt
 import enum
@@ -94,8 +95,14 @@ _TD_CONFIG_MAX_WAIT_SEC: Final[int] = int(TD_CONFIG_MAX_WAIT.total_seconds())
 
 
 def parse_lang_spec_from_flags() -> TestConfig:
+    client_image = xds_k8s_flags.CLIENT_IMAGE.value
+    if not client_image and xds_k8s_flags.CLIENT_IMAGES.value:
+        parsed_images = xds_k8s_flags.parse_client_images(
+            xds_k8s_flags.CLIENT_IMAGES.value
+        )
+        client_image = next(iter(parsed_images.values()))
     test_config = TestConfig(
-        client_lang=skips.get_lang(xds_k8s_flags.CLIENT_IMAGE.value),
+        client_lang=skips.get_lang(client_image),
         server_lang=skips.get_lang(xds_k8s_flags.SERVER_IMAGE.value),
         version=xds_flags.TESTING_VERSION.value,
     )
@@ -126,8 +133,11 @@ class XdsKubernetesBaseTestCase(
     # TODO: Create a new class that parses all the flags except kubernetes and
     # have this class extend the new class adding kubernetes specific resources.
     lang_spec: TestConfig
+    client_images: dict[str, str]
     client_namespace: str
     client_runner: KubernetesClientRunner
+    client_runners: dict[str, KubernetesClientRunner]
+    multi_client_mode: bool = False
     ensure_firewall: bool = False
     firewall_allowed_ports: list[str]
     firewall_source_range: str = ""
@@ -228,7 +238,14 @@ class XdsKubernetesBaseTestCase(
         cls.server_xds_authority = xds_flags.SERVER_XDS_AUTHORITY.value
 
         # Test client
+        cls.multi_client_mode = bool(xds_k8s_flags.CLIENT_IMAGES.value)
+        cls.client_images = xds_k8s_flags.parse_client_images(
+            xds_k8s_flags.CLIENT_IMAGES.value,
+            fallback_client_image=xds_k8s_flags.CLIENT_IMAGE.value,
+        )
         cls.client_image = xds_k8s_flags.CLIENT_IMAGE.value
+        if not cls.client_image and cls.client_images:
+            cls.client_image = next(iter(cls.client_images.values()))
         cls.client_name = xds_flags.CLIENT_NAME.value
         cls.client_port = xds_flags.CLIENT_PORT.value
 
@@ -1358,15 +1375,32 @@ class IsolatedXdsKubernetesTestCase(
         )
         self.server_runner = self.initKubernetesServerRunner()
 
-        # Test Client runner
+        # Test Client runner(s)
         self.client_namespace = KubernetesClientRunner.make_namespace_name(
             self.resource_prefix, self.resource_suffix
         )
-        self.client_runner = self.initKubernetesClientRunner(
-            deployment_args=ClientDeploymentArgs(
-                enable_dualstack=self.enable_dualstack
+        self.client_runners: dict[str, KubernetesClientRunner] = {}
+        if self.multi_client_mode:
+            for lang, image in self.client_images.items():
+                client_ns = KubernetesClientRunner.make_namespace_name(
+                    self.resource_prefix, f"{self.resource_suffix}-{lang}"
+                )
+                self.client_runners[lang] = self.initKubernetesClientRunner(
+                    namespace_name=client_ns,
+                    deployment_name=f"{self.client_name}-{lang}",
+                    image_name=image,
+                    deployment_args=ClientDeploymentArgs(
+                        enable_dualstack=self.enable_dualstack
+                    ),
+                )
+            self.client_runner = next(iter(self.client_runners.values()))
+        else:
+            self.client_runner = self.initKubernetesClientRunner(
+                deployment_args=ClientDeploymentArgs(
+                    enable_dualstack=self.enable_dualstack
+                )
             )
-        )
+            self.client_runners = {"default": self.client_runner}
 
         # Create healthcheck firewall rules if necessary.
         if self.ensure_firewall:
@@ -1410,12 +1444,13 @@ class IsolatedXdsKubernetesTestCase(
     def tearDown(self):
         logger.info("----- TestMethod %s teardown -----", self.test_name)
         logger.debug("Getting pods restart times")
-        client_restarts: int = 0
+        client_restarts: dict[str, int] = {}
         server_restarts: int = 0
         try:
-            client_restarts = self.client_runner.get_pod_restarts(
-                self.client_runner.deployment
-            )
+            for lang, runner in self.client_runners.items():
+                client_restarts[lang] = runner.get_pod_restarts(
+                    runner.deployment
+                )
             server_restarts = self.server_runner.get_pod_restarts(
                 self.server_runner.deployment
             )
@@ -1433,19 +1468,21 @@ class IsolatedXdsKubernetesTestCase(
             logger.exception("Got error during teardown")
         finally:
             logger.info("----- Test client/server logs -----")
-            self.client_runner.logs_explorer_run_history_links()
+            for runner in self.client_runners.values():
+                runner.logs_explorer_run_history_links()
             self.server_runner.logs_explorer_run_history_links()
 
             # Fail if any of the pods restarted.
-            self.assertEqual(
-                client_restarts,
-                0,
-                msg=(
-                    "Client container unexpectedly restarted"
-                    f" {client_restarts} times during test. In most cases, this"
-                    " is caused by the test client app crash."
-                ),
-            )
+            for lang, restarts in client_restarts.items():
+                self.assertEqual(
+                    restarts,
+                    0,
+                    msg=(
+                        f"Client ({lang}) container unexpectedly restarted"
+                        f" {restarts} times during test. In most cases, this"
+                        " is caused by the test client app crash."
+                    ),
+                )
             self.assertEqual(
                 server_restarts,
                 0,
@@ -1458,9 +1495,10 @@ class IsolatedXdsKubernetesTestCase(
 
     def cleanup(self):
         self.td.cleanup(force=self.force_cleanup)
-        self.client_runner.cleanup(
-            force=self.force_cleanup, force_namespace=self.force_cleanup
-        )
+        for runner in self.client_runners.values():
+            runner.cleanup(
+                force=self.force_cleanup, force_namespace=self.force_cleanup
+            )
         self.server_runner.cleanup(
             force=self.force_cleanup, force_namespace=self.force_cleanup
         )
@@ -1469,15 +1507,15 @@ class IsolatedXdsKubernetesTestCase(
         self,
         server_target: str,
         *,
+        client_runner: Optional[KubernetesClientRunner] = None,
         wait_for_active_ads: bool = True,
         wait_for_server_channel_ready: bool = True,
         wait_for_active_ads_timeout: Optional[_timedelta] = None,
         wait_for_server_channel_ready_timeout: Optional[_timedelta] = None,
         **kwargs,
     ) -> XdsTestClient:
-        test_client = self.client_runner.run(
-            server_target=server_target, **kwargs
-        )
+        runner = client_runner or self.client_runner
+        test_client = runner.run(server_target=server_target, **kwargs)
         if wait_for_active_ads:
             test_client.wait_for_active_xds_channel(
                 xds_server_uri=self.xds_server_uri,
@@ -1537,15 +1575,16 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
         )
 
     def initKubernetesClientRunner(self, **kwargs) -> KubernetesClientRunner:
+        namespace_name = kwargs.pop("namespace_name", self.client_namespace)
+        deployment_name = kwargs.pop("deployment_name", self.client_name)
+        image_name = kwargs.pop("image_name", self.client_image)
         reuse_namespace = kwargs.pop("reuse_namespace", False) or (
-            self.server_namespace == self.client_namespace
+            self.server_namespace == namespace_name
         )
         return KubernetesClientRunner(
-            k8s.KubernetesNamespace(
-                self.k8s_api_manager, self.client_namespace
-            ),
-            deployment_name=self.client_name,
-            image_name=self.client_image,
+            k8s.KubernetesNamespace(self.k8s_api_manager, namespace_name),
+            deployment_name=deployment_name,
+            image_name=image_name,
             td_bootstrap_image=self.td_bootstrap_image,
             gcp_project=self.project,
             gcp_api_manager=self.gcp_api_manager,
@@ -1585,6 +1624,83 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
     ) -> XdsTestClient:
         server_target = test_server.xds_uri
         return self._start_test_client(server_target, **kwargs)
+
+    def startTestClients(
+        self, test_server: XdsTestServer, **kwargs
+    ) -> dict[str, XdsTestClient]:
+        """Starts all configured test clients against test_server in parallel."""
+        server_target = test_server.xds_uri
+        if len(self.client_runners) == 1:
+            lang, runner = next(iter(self.client_runners.items()))
+            return {
+                lang: self._start_test_client(
+                    server_target, client_runner=runner, **kwargs
+                )
+            }
+
+        started: dict[str, XdsTestClient] = {}
+        with futures.ThreadPoolExecutor(
+            max_workers=len(self.client_runners)
+        ) as executor:
+            future_by_lang = {
+                lang: executor.submit(
+                    self._start_test_client,
+                    server_target,
+                    client_runner=runner,
+                    **kwargs,
+                )
+                for lang, runner in self.client_runners.items()
+            }
+            for lang, fut in future_by_lang.items():
+                started[lang] = fut.result()
+        return started
+
+    def forEachClient(
+        self,
+        test_clients: dict[str, XdsTestClient],
+        step_name: str,
+        check_fn: Callable[[XdsTestClient], Any],
+    ) -> None:
+        """Runs check_fn across all clients in parallel with per-client subtests."""
+        if len(test_clients) == 1:
+            lang, client = next(iter(test_clients.items()))
+            subtest_name = (
+                step_name if lang == "default" else f"{step_name}_{lang}"
+            )
+            with self.subTest(subtest_name):
+                check_fn(client)
+            return
+
+        errors: dict[str, BaseException] = {}
+        with self.subTest(step_name):
+            with futures.ThreadPoolExecutor(
+                max_workers=len(test_clients)
+            ) as executor:
+                future_by_lang = {
+                    lang: executor.submit(check_fn, client)
+                    for lang, client in test_clients.items()
+                }
+                for lang, fut in future_by_lang.items():
+                    try:
+                        fut.result()
+                        logger.info(
+                            "[%s] Client (%s) PASSED", step_name, lang
+                        )
+                    except BaseException as exc:  # pylint: disable=broad-except
+                        logger.error(
+                            "[%s] Client (%s) FAILED: %s", step_name, lang, exc
+                        )
+                        errors[lang] = exc
+
+            if errors:
+                summary = "; ".join(
+                    f"{lang}: {type(exc).__name__}: {exc}"
+                    for lang, exc in errors.items()
+                )
+                raise AssertionError(
+                    f"{step_name} failed for {len(errors)}/{len(test_clients)}"
+                    f" client(s): {summary}"
+                )
 
 
 class AppNetXdsKubernetesTestCase(RegularXdsKubernetesTestCase):

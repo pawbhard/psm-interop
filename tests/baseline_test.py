@@ -16,6 +16,7 @@ import logging
 from absl import flags
 from absl.testing import absltest
 
+from framework import xds_k8s_flags
 from framework import xds_k8s_testcase
 
 logger = logging.getLogger(__name__)
@@ -27,6 +28,12 @@ _XdsTestClient = xds_k8s_testcase.XdsTestClient
 
 
 class BaselineTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if cls.multi_client_mode and xds_k8s_flags.SERVER_IMAGE_CANONICAL.value:
+            cls.server_image = xds_k8s_flags.SERVER_IMAGE_CANONICAL.value
+
     def test_traffic_director_grpc_setup(self):
         with self.subTest("0_create_health_check"):
             self.td.create_health_check()
@@ -50,13 +57,21 @@ class BaselineTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             self.setupServerBackends()
 
         with self.subTest("7_start_test_client"):
-            test_client: _XdsTestClient = self.startTestClient(test_server)
+            test_clients: dict[str, _XdsTestClient] = self.startTestClients(
+                test_server
+            )
 
-        with self.subTest("8_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "8_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("9_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "9_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
 
 
 if __name__ == "__main__":

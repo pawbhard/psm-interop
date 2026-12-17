@@ -19,6 +19,7 @@ from typing import List
 from absl import flags
 from absl.testing import absltest
 
+from framework import xds_k8s_flags
 from framework import xds_k8s_testcase
 
 logger = logging.getLogger(__name__)
@@ -30,6 +31,12 @@ _XdsTestClient = xds_k8s_testcase.XdsTestClient
 
 
 class RoundRobinTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        if cls.multi_client_mode and xds_k8s_flags.SERVER_IMAGE_CANONICAL.value:
+            cls.server_image = xds_k8s_flags.SERVER_IMAGE_CANONICAL.value
+
     def test_round_robin(self) -> None:
         REPLICA_COUNT = 2
 
@@ -55,25 +62,36 @@ class RoundRobinTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         with self.subTest("06_add_server_backends_to_backend_services"):
             self.setupServerBackends()
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(test_servers[0])
+            test_clients = self.startTestClients(test_servers[0])
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
 
-        with self.subTest("10_test_healthy_endpoint_count"):
-            self.assertHealthyEndpointsCount(test_client, REPLICA_COUNT)
+        self.forEachClient(
+            test_clients,
+            "10_test_healthy_endpoint_count",
+            lambda client: self.assertHealthyEndpointsCount(
+                client, REPLICA_COUNT
+            ),
+        )
 
-        with self.subTest("11_round_robin"):
+        def _assert_round_robin(client: _XdsTestClient) -> None:
             num_rpcs = 100
             expected_rpcs_per_replica = num_rpcs / REPLICA_COUNT
 
             rpcs_by_peer = self.getClientRpcStats(
-                test_client, num_rpcs
+                client, num_rpcs
             ).rpcs_by_peer
             total_requests_received = sum(rpcs_by_peer[x] for x in rpcs_by_peer)
             self.assertEqual(
@@ -91,6 +109,12 @@ class RoundRobinTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                     1,
                     f"Wrong number of RPCs for server {hostname}",
                 )
+
+        self.forEachClient(
+            test_clients,
+            "11_round_robin",
+            _assert_round_robin,
+        )
 
 
 if __name__ == "__main__":
