@@ -231,6 +231,44 @@ class MultiClientFanOutTest(absltest.TestCase):
             self.assertIn("Result: FAILED", java_log)
             self.assertIn("java failed step1", java_log)
 
+    def test_pre_client_failure_marks_languages_skipped_not_passed(self):
+        class _DummyCase(RegularXdsKubernetesTestCase):
+            @classmethod
+            def setUpClass(cls):
+                pass
+
+            def setUp(self):
+                pass
+
+            def tearDown(self):
+                pass
+
+            def test_multi(self):
+                pass
+
+        case = _DummyCase("test_multi")
+        case.multi_client_mode = True
+        case.client_images = {"cpp": "img/cpp:master", "go": "img/go:master"}
+        case._multi_client_start_monotonic = time.monotonic()
+        case._multi_client_results = {
+            "cpp": {"steps": [], "errors": []},
+            "go": {"steps": [], "errors": []},
+        }
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            written = case._write_multi_client_sponge_reports(
+                output_root=pathlib.Path(tmpdir)
+            )
+            for lang in ("cpp", "go"):
+                root = ET.parse(written[lang]).getroot()
+                self.assertEqual(root.attrib["skipped"], "1")
+                self.assertEqual(root.attrib["failures"], "0")
+                self.assertIsNotNone(root.find(".//skipped"))
+                log_text = (
+                    pathlib.Path(tmpdir) / lang / "sponge_log.log"
+                ).read_text(encoding="utf-8")
+                self.assertIn("Result: SKIPPED", log_text)
+
     def test_cleanup_cleans_all_client_runners(self):
         test_case = mock.create_autospec(
             IsolatedXdsKubernetesTestCase, instance=True

@@ -1597,7 +1597,10 @@ class IsolatedXdsKubernetesTestCase(
             lang_dir = root_dir / lang
             lang_dir.mkdir(parents=True, exist_ok=True)
             errors = data["errors"]
+            steps = data["steps"]
+            not_executed = not steps and not errors
             num_failures = 1 if errors else 0
+            num_skipped = 1 if not_executed else 0
 
             testsuites = ET.Element(
                 "testsuites",
@@ -1606,6 +1609,7 @@ class IsolatedXdsKubernetesTestCase(
                     "tests": "1",
                     "failures": str(num_failures),
                     "errors": "0",
+                    "skipped": str(num_skipped),
                     "time": f"{elapsed_s:.3f}",
                     "timestamp": now_iso,
                 },
@@ -1618,6 +1622,7 @@ class IsolatedXdsKubernetesTestCase(
                     "tests": "1",
                     "failures": str(num_failures),
                     "errors": "0",
+                    "skipped": str(num_skipped),
                     "time": f"{elapsed_s:.3f}",
                     "timestamp": now_iso,
                 },
@@ -1627,13 +1632,21 @@ class IsolatedXdsKubernetesTestCase(
                 "testcase",
                 attrib={
                     "name": method_name,
-                    "status": "run",
-                    "result": "completed",
+                    "status": "notrun" if not_executed else "run",
+                    "result": "suppressed" if not_executed else "completed",
                     "time": f"{elapsed_s:.3f}",
                     "classname": classname,
                     "timestamp": now_iso,
                 },
             )
+            if not_executed:
+                skip_reason = (
+                    "Test did not reach client phase (server or TD setup"
+                    " failed)"
+                )
+                ET.SubElement(
+                    testcase, "skipped", attrib={"message": skip_reason}
+                )
             for step_name, exc_summary, tb_str in errors:
                 failure = ET.SubElement(
                     testcase,
@@ -1647,14 +1660,22 @@ class IsolatedXdsKubernetesTestCase(
                 xml_path, encoding="utf-8", xml_declaration=True
             )
 
+            result_label = (
+                "SKIPPED" if not_executed else ("FAILED" if errors else "PASSED")
+            )
             log_path = lang_dir / "sponge_log.log"
             log_lines = [
                 f"Language: {lang}",
                 f"Client image: {self.client_images.get(lang, '')}",
-                f"Result: {'FAILED' if errors else 'PASSED'}",
+                f"Result: {result_label}",
                 "",
-                *data["steps"],
+                *steps,
             ]
+            if not_executed:
+                log_lines.append(
+                    "Test did not reach client phase (server or TD setup"
+                    " failed)."
+                )
             for step_name, exc_summary, tb_str in errors:
                 log_lines.extend(
                     ["", f"--- {step_name} ({exc_summary}) ---", tb_str]
@@ -1665,7 +1686,7 @@ class IsolatedXdsKubernetesTestCase(
                 "Wrote per-language Sponge report for %s: %s (%s)",
                 lang,
                 xml_path,
-                "FAILED" if errors else "PASSED",
+                result_label,
             )
         for lang, reason in getattr(self, "skipped_client_images", {}).items():
             lang_dir = root_dir / lang
