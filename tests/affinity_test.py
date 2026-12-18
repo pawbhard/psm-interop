@@ -66,7 +66,8 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
 
     @override
     def initKubernetesClientRunner(self, **kwargs) -> KubernetesClientRunner:
-        return super().initKubernetesClientRunner(reuse_namespace=True)
+        kwargs.setdefault("reuse_namespace", True)
+        return super().initKubernetesClientRunner(**kwargs)
 
     def test_affinity(self) -> None:  # pylint: disable=too-many-statements
         with self.subTest("00_create_health_check"):
