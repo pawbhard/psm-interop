@@ -23,6 +23,7 @@ from absl.testing import absltest
 from framework import xds_k8s_flags
 from framework.xds_k8s_testcase import IsolatedXdsKubernetesTestCase
 from framework.xds_k8s_testcase import RegularXdsKubernetesTestCase
+from framework.xds_k8s_testcase import SecurityXdsKubernetesTestCase
 
 
 class ParseClientImagesTest(absltest.TestCase):
@@ -342,6 +343,39 @@ class MultiClientFanOutTest(absltest.TestCase):
         mock_server.set_xds_address.assert_called_once_with(
             "psm-grpc-server", 18080, ""
         )
+
+    def test_security_class_reuse_patches_backend_and_cleans_only_policies(self):
+        test_case = mock.create_autospec(
+            SecurityXdsKubernetesTestCase, instance=True
+        )
+        test_case.reuse_class_td_and_server = True
+        test_case.force_cleanup = True
+        test_case.td = mock.Mock()
+        test_case.client_runner = mock.Mock()
+        test_case._class_test_server = mock.Mock(name="class_server")
+        test_case.subTest.return_value.__enter__ = mock.Mock(return_value=None)
+        test_case.subTest.return_value.__exit__ = mock.Mock(return_value=False)
+
+        sec_settings = {"clientTlsPolicy": "projects/p/clientTlsPolicies/c"}
+        server = SecurityXdsKubernetesTestCase.setupSecurityBackendAndServer(
+            test_case, sec_settings
+        )
+        self.assertIs(server, test_case._class_test_server)
+        test_case.td.backend_service_patch_security_settings.assert_called_once_with(
+            sec_settings
+        )
+        test_case.td.create_backend_service.assert_not_called()
+
+        SecurityXdsKubernetesTestCase._cleanup_method_security_resources(
+            test_case
+        )
+        test_case.client_runner.cleanup.assert_called_once_with(
+            force=True, force_namespace=True
+        )
+        test_case.td.cleanup_security_policies.assert_called_once_with(
+            force=True
+        )
+        test_case.td.cleanup.assert_not_called()
 
 
 if __name__ == "__main__":

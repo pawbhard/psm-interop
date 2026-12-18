@@ -31,6 +31,7 @@ _Lang = skips.Lang
 
 
 class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
+    reuse_class_td_and_server = True
     @staticmethod
     def is_supported(config: skips.TestConfig) -> bool:
         if config.client_lang in (
@@ -56,23 +57,9 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_mtls=True,
             )
 
-        with self.subTest("01_create_health_check"):
-            self.td.create_health_check(port=self.server_maintenance_port)
-
-        with self.subTest("02_create_backend_service"):
-            self.td.create_backend_service(security_settings=security_settings)
-
-        with self.subTest("03_create_mesh"):
-            self.td.create_mesh()
-
-        with self.subTest("04_create_grpc_route"):
-            self.td.create_grpc_route(
-                self.server_xds_host, self.server_xds_port
-            )
-
-        with self.subTest("05_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-            self.setupServerBackends()
+        test_server: _XdsTestServer = self.setupSecurityBackendAndServer(
+            security_settings
+        )
 
         with self.subTest("06_start_secure_test_client"):
             test_client: _XdsTestClient = self.startSecureTestClient(
@@ -102,23 +89,9 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_mtls=False,
             )
 
-        with self.subTest("01_create_health_check"):
-            self.td.create_health_check(port=self.server_maintenance_port)
-
-        with self.subTest("02_create_backend_service"):
-            self.td.create_backend_service(security_settings=security_settings)
-
-        with self.subTest("03_create_mesh"):
-            self.td.create_mesh()
-
-        with self.subTest("04_create_grpc_route"):
-            self.td.create_grpc_route(
-                self.server_xds_host, self.server_xds_port
-            )
-
-        with self.subTest("05_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-            self.setupServerBackends()
+        test_server: _XdsTestServer = self.setupSecurityBackendAndServer(
+            security_settings
+        )
 
         with self.subTest("06_start_secure_test_client"):
             test_client: _XdsTestClient = self.startSecureTestClient(
@@ -149,23 +122,9 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_mtls=False,
             )
 
-        with self.subTest("01_create_health_check"):
-            self.td.create_health_check(port=self.server_maintenance_port)
-
-        with self.subTest("02_create_backend_service"):
-            self.td.create_backend_service(security_settings=security_settings)
-
-        with self.subTest("03_create_mesh"):
-            self.td.create_mesh()
-
-        with self.subTest("04_create_grpc_route"):
-            self.td.create_grpc_route(
-                self.server_xds_host, self.server_xds_port
-            )
-
-        with self.subTest("05_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-            self.setupServerBackends()
+        test_server: _XdsTestServer = self.setupSecurityBackendAndServer(
+            security_settings
+        )
 
         with self.subTest("06_start_secure_test_client"):
             test_client: _XdsTestClient = self.startSecureTestClient(
@@ -217,27 +176,9 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 client_tls=True,
                 client_mtls=False,
             )
-        with self.subTest("01_create_health_check"):
-            self.td.create_health_check(port=self.server_maintenance_port)
-
-        # Create backend service
-        with self.subTest("02_create_backend_service"):
-            self.td.create_backend_service(security_settings=security_settings)
-
-        # Create the mesh and grpc route upfront to allow maximum TD
-        # propagation time (b/465910984).
-        with self.subTest("03_create_mesh"):
-            self.td.create_mesh()
-
-        with self.subTest("04_create_grpc_route"):
-            self.td.create_grpc_route(
-                self.server_xds_host, self.server_xds_port
-            )
-
-        # Start server and attach its NEGs to the backend service.
-        with self.subTest("05_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-            self.setupServerBackends()
+        test_server: _XdsTestServer = self.setupSecurityBackendAndServer(
+            security_settings
+        )
 
         # Start the client, but don't wait for it to report a healthy channel.
         with self.subTest("06_start_secure_test_client"):
@@ -272,27 +213,9 @@ class SecurityTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 server_namespace_for_client_policy=incorrect_namespace,
             )
 
-        with self.subTest("01_create_health_check"):
-            self.td.create_health_check(port=self.server_maintenance_port)
-
-        # Create backend service
-        with self.subTest("02_create_backend_service"):
-            self.td.create_backend_service(security_settings=security_settings)
-
-        # Create the mesh and grpc route upfront to allow maximum TD
-        # propagation time (b/465910984).
-        with self.subTest("03_create_mesh"):
-            self.td.create_mesh()
-
-        with self.subTest("04_create_grpc_route"):
-            self.td.create_grpc_route(
-                self.server_xds_host, self.server_xds_port
-            )
-
-        # Start server and attach its NEGs to the backend service.
-        with self.subTest("05_start_secure_test_server"):
-            test_server: _XdsTestServer = self.startSecureTestServer()
-            self.setupServerBackends()
+        test_server: _XdsTestServer = self.setupSecurityBackendAndServer(
+            security_settings
+        )
 
         # Start the client, but don't wait for it to report a healthy channel.
         with self.subTest("06_start_secure_test_client"):

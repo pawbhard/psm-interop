@@ -2093,6 +2093,13 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
     """Test case base class for testing PSM security features in isolation."""
 
     td: TrafficDirectorSecureManager
+    reuse_class_td_and_server: bool = False
+    _class_td: Optional[TrafficDirectorSecureManager] = None
+    _class_server_runner: Optional[KubernetesServerRunner] = None
+    _class_test_server: Optional[XdsTestServer] = None
+    _class_resource_suffix: str = ""
+    _class_server_namespace: str = ""
+    _class_server_xds_port: Optional[int] = None
 
     class SecurityMode(enum.Enum):
         MTLS = enum.auto()
@@ -2114,6 +2121,198 @@ class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
             cls.server_maintenance_port = (
                 KubernetesServerRunner.DEFAULT_SECURE_MODE_MAINTENANCE_PORT
             )
+        if cls.reuse_class_td_and_server:
+            cls._setup_class_td_and_server()
+
+    @classmethod
+    def _setup_class_td_and_server(cls) -> None:
+        cls._class_resource_suffix = (
+            helpers_rand.random_resource_suffix()
+            if cls.resource_suffix_randomize
+            else cls.resource_suffix
+        )
+        cls._class_td = TrafficDirectorSecureManager(
+            cls.gcp_api_manager,
+            project=cls.project,
+            resource_prefix=cls.resource_prefix,
+            resource_suffix=cls._class_resource_suffix,
+            network=cls.network,
+            compute_api_version=cls.compute_api_version,
+            enable_dualstack=cls.enable_dualstack,
+        )
+        cls._class_server_namespace = KubernetesServerRunner.make_namespace_name(
+            cls.resource_prefix, cls._class_resource_suffix
+        )
+        cls._class_server_runner = KubernetesServerRunner(
+            k8s.KubernetesNamespace(
+                cls.k8s_api_manager, cls._class_server_namespace
+            ),
+            deployment_name=cls.server_name,
+            image_name=cls.server_image,
+            td_bootstrap_image=cls.td_bootstrap_image,
+            gcp_project=cls.project,
+            gcp_api_manager=cls.gcp_api_manager,
+            gcp_service_account=cls.gcp_service_account,
+            network=cls.network,
+            xds_server_uri=cls.xds_server_uri,
+            xds_server_region=cls.xds_server_region,
+            deployment_template="server-secure.deployment.yaml",
+            debug_use_port_forwarding=cls.debug_use_port_forwarding,
+            enable_workload_identity=cls.enable_workload_identity,
+            workload_identity_iam_policy_binding=cls.workload_identity_iam_policy_binding,
+        )
+        try:
+            if cls.ensure_firewall:
+                cls._class_td.create_firewall_rules(
+                    allowed_ports=cls.firewall_allowed_ports,
+                    source_range=cls.firewall_source_range,
+                    source_range_ipv6=cls.firewall_source_range_ipv6,
+                )
+            cls._class_server_xds_port = (
+                cls._class_td.find_unused_forwarding_rule_port()
+                if cls.server_xds_port == 0
+                else cls.server_xds_port
+            )
+            cls._class_td.create_health_check(port=cls.server_maintenance_port)
+            cls._class_td.create_backend_service()
+            cls._class_td.create_mesh()
+            cls._class_td.create_grpc_route(
+                cls.server_xds_host, cls._class_server_xds_port
+            )
+            cls._class_test_server = cls._class_server_runner.run(
+                replica_count=1,
+                test_port=cls.server_port,
+                maintenance_port=cls.server_maintenance_port,
+                secure_mode=True,
+                config_mesh=cls._class_td.mesh.name,
+            )[0]
+            cls._class_test_server.set_xds_address(
+                cls.server_xds_host,
+                cls._class_server_xds_port,
+                cls.server_xds_authority,
+            )
+            (
+                neg_name,
+                neg_zones,
+            ) = cls._class_server_runner.k8s_namespace.parse_service_neg_status(
+                cls._class_server_runner.service_name, cls.server_port
+            )
+            cls._class_td.backend_service_add_neg_backends(neg_name, neg_zones)
+            cls._class_td.wait_for_backends_healthy_status(replica_count=1)
+        except BaseException:
+            cls._teardown_class_td_and_server()
+            raise
+
+    @classmethod
+    def _teardown_class_td_and_server(cls) -> None:
+        logger.info("----- Class %s teardown -----", cls.__name__)
+        if cls._class_td is not None:
+            cls._class_td.cleanup(force=cls.force_cleanup)
+            cls._class_td = None
+        if cls._class_server_runner is not None:
+            cls._class_server_runner.cleanup(
+                force=cls.force_cleanup, force_namespace=cls.force_cleanup
+            )
+            cls._class_server_runner.logs_explorer_run_history_links()
+            cls._class_server_runner = None
+        cls._class_test_server = None
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            if cls.reuse_class_td_and_server:
+                cls._teardown_class_td_and_server()
+        finally:
+            super().tearDownClass()
+
+    def setUp(self):
+        if not self.reuse_class_td_and_server:
+            super().setUp()
+            return
+        super(IsolatedXdsKubernetesTestCase, self).setUp()
+        self.resource_suffix = self._class_resource_suffix
+        self.td = self._class_td
+        self.server_namespace = self._class_server_namespace
+        self.server_runner = self._class_server_runner
+        self.server_xds_port = self._class_server_xds_port
+        client_suffix = (
+            f"{self._class_resource_suffix}-"
+            f"{helpers_rand.random_resource_suffix()}"
+        )
+        self.client_namespace = KubernetesClientRunner.make_namespace_name(
+            self.resource_prefix, client_suffix
+        )
+        self.client_runner = self.initKubernetesClientRunner(
+            deployment_args=ClientDeploymentArgs(
+                enable_dualstack=self.enable_dualstack
+            )
+        )
+        self.client_runners = {"default": self.client_runner}
+
+    def tearDown(self):
+        if not self.reuse_class_td_and_server:
+            super().tearDown()
+            return
+        logger.info("----- TestMethod %s teardown -----", self.test_name)
+        client_restarts = 0
+        try:
+            client_restarts = self.client_runner.get_pod_restarts(
+                self.client_runner.deployment
+            )
+        except (retryers.RetryError, k8s.NotFound) as e:
+            logger.exception(e)
+
+        retryer = retryers.constant_retryer(
+            wait_fixed=_timedelta(seconds=10),
+            attempts=3,
+            log_level=logging.INFO,
+        )
+        try:
+            retryer(self._cleanup_method_security_resources)
+        except retryers.RetryError:
+            logger.exception("Got error during per-method security teardown")
+        finally:
+            self.client_runner.logs_explorer_run_history_links()
+            self.assertEqual(
+                client_restarts,
+                0,
+                msg=(
+                    "Client container unexpectedly restarted"
+                    f" {client_restarts} times during test."
+                ),
+            )
+
+    def _cleanup_method_security_resources(self) -> None:
+        self.client_runner.cleanup(
+            force=self.force_cleanup, force_namespace=self.force_cleanup
+        )
+        self.td.cleanup_security_policies(force=self.force_cleanup)
+
+    def setupSecurityBackendAndServer(
+        self, security_settings: Optional[dict]
+    ) -> XdsTestServer:
+        """Applies security_settings to the class-level or per-method backend."""
+        if self.reuse_class_td_and_server:
+            with self.subTest("01_patch_backend_service_security_settings"):
+                self.td.backend_service_patch_security_settings(
+                    security_settings
+                )
+            return self._class_test_server
+
+        with self.subTest("01_create_health_check"):
+            self.td.create_health_check(port=self.server_maintenance_port)
+        with self.subTest("02_create_backend_service"):
+            self.td.create_backend_service(security_settings=security_settings)
+        with self.subTest("03_create_mesh"):
+            self.td.create_mesh()
+        with self.subTest("04_create_grpc_route"):
+            self.td.create_grpc_route(
+                self.server_xds_host, self.server_xds_port
+            )
+        with self.subTest("05_start_secure_test_server"):
+            test_server: XdsTestServer = self.startSecureTestServer()
+            self.setupServerBackends()
+        return test_server
 
     def initTrafficDirectorManager(self) -> TrafficDirectorSecureManager:
         return TrafficDirectorSecureManager(

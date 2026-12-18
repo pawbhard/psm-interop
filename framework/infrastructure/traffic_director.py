@@ -1148,6 +1148,31 @@ class TrafficDirectorSecureManager(TrafficDirectorAppNetManager):
         self.delete_client_tls_policy(force=force)
         self.delete_authz_policy(force=force)
 
+    def backend_service_patch_security_settings(
+        self, security_settings: Optional[dict]
+    ) -> None:
+        """Patches securitySettings on the existing BackendService."""
+        if not self.backend_service:
+            raise RuntimeError("BackendService must be created before patching")
+        logger.info(
+            "Patching securitySettings on Backend Service %s: %s",
+            self.backend_service.name,
+            security_settings,
+        )
+        self.compute.patch_backend_service(
+            self.backend_service,
+            {"securitySettings": security_settings},
+        )
+
+    def cleanup_security_policies(self, *, force=False) -> None:
+        """Detaches and deletes only per-test security policies."""
+        if self.backend_service:
+            self.backend_service_patch_security_settings(None)
+        self.delete_endpoint_policy(force=force)
+        self.delete_server_tls_policy(force=force)
+        self.delete_client_tls_policy(force=force)
+        self.delete_authz_policy(force=force)
+
     def create_server_tls_policy(self, *, tls, mtls):
         name = self.make_resource_name(self.SERVER_TLS_POLICY_NAME)
         logger.info("Creating Server TLS Policy %s", name)
