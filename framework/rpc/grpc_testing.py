@@ -59,6 +59,11 @@ MetadataType: TypeAlias = messages_pb2.LoadBalancerStatsResponse.MetadataType
 # An argument to XdsUpdateClientConfigureService.Configure.
 # Rpc type name, key, value.
 ConfigureMetadata: TypeAlias = Sequence[tuple[str, str, str]]
+# An argument to XdsUpdateClientConfigureService.SendRpc.
+# Request metadata (key, value) pairs.
+SendRpcMetadata: TypeAlias = Sequence[tuple[str, str]]
+SendRpcRequest: TypeAlias = messages_pb2.SendRpcRequest
+SendRpcResponse: TypeAlias = messages_pb2.SendRpcResponse
 
 # LoadBalancerStatsResponse parsed as a dict.
 LbStatsDict: TypeAlias = dict[Any]
@@ -260,6 +265,55 @@ class XdsUpdateClientConfigureServiceClient(
             app_timeout=app_timeout,
             timeout_sec=timeout_sec,
         )
+
+    SEND_RPC_DEFAULT_TIMEOUT_MS: Final[int] = 20_000
+    SEND_RPC_CONTROL_BUFFER_SEC: Final[int] = 10
+
+    def send_rpc(
+        self,
+        *,
+        rpc_type: str = RPC_TYPE_UNARY_CALL,
+        request_metadata: Optional[SendRpcMetadata] = None,
+        timeout_ms: int = 0,
+        request_payload_size: int = 0,
+        response_payload_size: int = 0,
+        response_metadata_keys: Optional[Sequence[str]] = None,
+        channel_index: int = 0,
+        control_timeout_sec: Optional[int] = None,
+    ) -> SendRpcResponse:
+        request = messages_pb2.SendRpcRequest(
+            rpc_type=messages_pb2.ClientConfigureRequest.RpcType.Value(
+                rpc_type
+            ),
+            timeout_ms=timeout_ms,
+            request_payload_size=request_payload_size,
+            response_payload_size=response_payload_size,
+            channel_index=channel_index,
+        )
+        if request_metadata:
+            for key, value in request_metadata:
+                request.request_metadata.append(
+                    messages_pb2.SendRpcRequest.MetadataEntry(
+                        key=key, value=value
+                    )
+                )
+        if response_metadata_keys:
+            request.response_metadata_keys.extend(response_metadata_keys)
+
+        if control_timeout_sec is None:
+            effective_ms = timeout_ms or self.SEND_RPC_DEFAULT_TIMEOUT_MS
+            control_timeout_sec = (
+                int((effective_ms + 999) // 1000)
+                + self.SEND_RPC_CONTROL_BUFFER_SEC
+            )
+
+        resp = self.call_unary_with_deadline(
+            rpc="SendRpc",
+            req=request,
+            deadline_sec=control_timeout_sec,
+            log_level=logging.INFO,
+        )
+        return cast(SendRpcResponse, resp)
 
 
 class XdsUpdateHealthServiceClient(framework.rpc.grpc.GrpcClientHelper):

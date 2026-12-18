@@ -113,4 +113,7 @@ service XdsUpdateHealthService {
 service XdsUpdateClientConfigureService {
   // Update the tes client's configuration.
   rpc Configure(ClientConfigureRequest) returns (ClientConfigureResponse);
+
+  // Execute a single RPC on the client's xDS channel and return its full result.
+  rpc SendRpc(SendRpcRequest) returns (SendRpcResponse);
 }

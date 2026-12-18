@@ -21,6 +21,7 @@ from absl.testing import absltest
 import grpc
 
 from framework import xds_k8s_testcase
+from framework.helpers import retryers
 from framework.helpers import skips
 
 flags.adopt_module_key_flags(xds_k8s_testcase)
@@ -197,6 +198,33 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
         test_metadata_val: Optional[str],
         status_code: grpc.StatusCode,
     ) -> None:
+        if test_client.supports_send_rpc():
+            req_md = (
+                (("test", test_metadata_val),)
+                if test_metadata_val is not None
+                else None
+            )
+            expected_code = status_code.value[0]
+            retryer = retryers.constant_retryer(
+                wait_fixed=datetime.timedelta(seconds=1),
+                timeout=datetime.timedelta(seconds=60),
+                check_result=lambda resp: resp.status_code == expected_code,
+            )
+            resp = retryer(
+                test_client.send_rpc,
+                request_metadata=req_md,
+                timeout_ms=5000,
+            )
+            self.assertEqual(
+                resp.status_code,
+                expected_code,
+                f"Expected status {status_code.name} ({expected_code}), "
+                f"got code={resp.status_code} msg={resp.status_message!r} "
+                f"peer={resp.peer!r} latency_ms={resp.latency_ms}",
+            )
+            return
+
+        # Legacy fallback for older client images without SendRpc.
         # Swap method type every sub-test to avoid mixing results
         rpc_type = self.next_rpc_type
         if rpc_type is None:

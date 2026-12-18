@@ -345,3 +345,47 @@ message HookRequest {
 
 message HookResponse {
 }
+
+// Request to execute a single synchronous RPC on the test client's xDS channel.
+message SendRpcRequest {
+  // RPC method to execute (UNARY_CALL or EMPTY_CALL).
+  ClientConfigureRequest.RpcType rpc_type = 1;
+
+  // Custom request metadata headers to attach to this single RPC.
+  message MetadataEntry {
+    string key = 1;
+    string value = 2;
+  }
+  repeated MetadataEntry request_metadata = 2;
+
+  // Per-RPC timeout in milliseconds. If 0, uses the client's default timeout.
+  int32 timeout_ms = 3;
+
+  // Optional payload sizes for UNARY_CALL.
+  int32 request_payload_size = 4;
+  int32 response_payload_size = 5;
+
+  // Response header/trailer keys to capture (case-insensitive; "*" captures all).
+  repeated string response_metadata_keys = 6;
+
+  // Target channel index when --num_channels > 1 (defaults to 0).
+  int32 channel_index = 7;
+}
+
+// Result of a single synchronous RPC executed by the test client.
+message SendRpcResponse {
+  // Integral google.rpc.Code value (0 = OK).
+  int32 status_code = 1;
+  // gRPC status error message, if non-OK.
+  string status_message = 2;
+  // Backend hostname from response header/body, if available.
+  string peer = 3;
+  // Server ID from SimpleResponse.server_id (for UNARY_CALL).
+  string server_id = 4;
+  // End-to-end client-observed RPC duration in milliseconds.
+  int64 latency_ms = 5;
+  // Captured initial and trailing response metadata.
+  repeated LoadBalancerStatsResponse.MetadataEntry response_metadata = 6;
+  // Actual response payload size in bytes (for UNARY_CALL).
+  int32 response_payload_size = 7;
+}

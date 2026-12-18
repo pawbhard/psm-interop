@@ -20,6 +20,8 @@ import logging
 import time
 from typing import Iterable, List, Optional
 
+import grpc
+
 import framework.errors
 from framework.helpers import retryers
 import framework.rpc
@@ -183,6 +185,83 @@ class XdsTestClient(framework.rpc.grpc.GrpcApp):
             else self.load_balancer_stats
         )
         return lb_stats.get_client_accumulated_stats(timeout_sec=timeout_sec)
+
+    def send_rpc(
+        self,
+        *,
+        rpc_type: str = grpc_testing.RPC_TYPE_UNARY_CALL,
+        request_metadata: Optional[grpc_testing.SendRpcMetadata] = None,
+        timeout_ms: int = 0,
+        request_payload_size: int = 0,
+        response_payload_size: int = 0,
+        response_metadata_keys: Optional[Iterable[str]] = None,
+        channel_index: int = 0,
+        control_timeout_sec: Optional[int] = None,
+    ) -> grpc_testing.SendRpcResponse:
+        """Execute a single synchronous RPC via XdsUpdateClientConfigureService.SendRpc."""
+        keys = (
+            tuple(response_metadata_keys)
+            if response_metadata_keys is not None
+            else None
+        )
+        return self.update_config.send_rpc(
+            rpc_type=rpc_type,
+            request_metadata=request_metadata,
+            timeout_ms=timeout_ms,
+            request_payload_size=request_payload_size,
+            response_payload_size=response_payload_size,
+            response_metadata_keys=keys,
+            channel_index=channel_index,
+            control_timeout_sec=control_timeout_sec,
+        )
+
+    def warmup_send_rpc(
+        self,
+        *,
+        rpc_type: str = grpc_testing.RPC_TYPE_UNARY_CALL,
+        request_metadata: Optional[grpc_testing.SendRpcMetadata] = None,
+        timeout_ms: int = 5000,
+        wait_interval: _timedelta = _timedelta(seconds=1),
+        timeout: _timedelta = _timedelta(seconds=60),
+        transient_status_codes: Iterable[int] = (
+            grpc.StatusCode.UNAVAILABLE.value[0],
+            grpc.StatusCode.DEADLINE_EXCEEDED.value[0],
+        ),
+    ) -> grpc_testing.SendRpcResponse:
+        """Send retryable warm-up RPCs until the channel connects and stops returning transient errors.
+
+        gRPC channels connect lazily on the first RPC when --qps=0. This helper
+        absorbs initial connection and xDS propagation transient failures before
+        strict per-RPC assertions run.
+        """
+        transient = set(transient_status_codes)
+
+        def _probe() -> grpc_testing.SendRpcResponse:
+            return self.send_rpc(
+                rpc_type=rpc_type,
+                request_metadata=request_metadata,
+                timeout_ms=timeout_ms,
+            )
+
+        retryer = retryers.constant_retryer(
+            wait_fixed=wait_interval,
+            timeout=timeout,
+            check_result=lambda resp: resp.status_code not in transient,
+        )
+        return retryer(_probe)
+
+    def supports_send_rpc(self) -> bool:
+        """Return True if the remote client implements SendRpc."""
+        if not hasattr(self, "_supports_send_rpc"):
+            try:
+                self.send_rpc(timeout_ms=1000)
+                self._supports_send_rpc = True
+            except grpc.RpcError as err:
+                if err.code() == grpc.StatusCode.UNIMPLEMENTED:
+                    self._supports_send_rpc = False
+                else:
+                    raise
+        return self._supports_send_rpc
 
     def wait_for_server_channel_ready(
         self,
