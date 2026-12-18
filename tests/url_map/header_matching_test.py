@@ -59,6 +59,10 @@ _TEST_METADATA = (
 )
 
 
+def _send_rpc_metadata(rpc_type: str) -> tuple[tuple[str, str], ...]:
+    return tuple((k, v) for t, k, v in _TEST_METADATA if t == rpc_type)
+
+
 def _is_supported(config: skips.TestConfig) -> bool:
     if config.client_lang == _Lang.NODE:
         return config.version_gte("v1.3.x")
@@ -111,6 +115,16 @@ class TestExactMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_EMPTY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_EMPTY_CALL,),
@@ -169,6 +183,16 @@ class TestPrefixMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_UNARY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_UNARY_CALL,),
@@ -226,6 +250,16 @@ class TestSuffixMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_EMPTY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_EMPTY_CALL,),
@@ -283,6 +317,16 @@ class TestPresentMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_UNARY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_UNARY_CALL,),
@@ -342,6 +386,24 @@ class TestInvertMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_UNARY_CALL
+                ),
+                expected_peer_is_alternative=False,
+            )
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_EMPTY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=grpc_testing.RPC_TYPES_BOTH_CALLS,
@@ -412,6 +474,24 @@ class TestRangeMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_UNARY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_EMPTY_CALL
+                ),
+                expected_peer_is_alternative=False,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=grpc_testing.RPC_TYPES_BOTH_CALLS,
@@ -480,6 +560,16 @@ class TestRegexMatch(xds_url_map_testcase.XdsUrlMapTestCase):
         )
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=_send_rpc_metadata(
+                    grpc_testing.RPC_TYPE_EMPTY_CALL
+                ),
+                expected_peer_is_alternative=True,
+            )
+            return
         rpc_distribution = self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_EMPTY_CALL,),

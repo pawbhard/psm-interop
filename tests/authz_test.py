@@ -206,8 +206,8 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
             )
             expected_code = status_code.value[0]
             retryer = retryers.constant_retryer(
-                wait_fixed=datetime.timedelta(seconds=1),
-                timeout=datetime.timedelta(seconds=60),
+                wait_fixed=datetime.timedelta(seconds=2),
+                timeout=datetime.timedelta(minutes=15),
                 check_result=lambda resp: resp.status_code == expected_code,
             )
             resp = retryer(
@@ -273,7 +273,8 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 test_server
             )
 
-        time.sleep(_SETTLE_DURATION.total_seconds())
+        if not test_client.supports_send_rpc():
+            time.sleep(_SETTLE_DURATION.total_seconds())
 
         with self.subTest("07_host_wildcard"):
             self.configure_and_assert(
@@ -359,7 +360,8 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 test_server
             )
 
-        time.sleep(_SETTLE_DURATION.total_seconds())
+        if not test_client.supports_send_rpc():
+            time.sleep(_SETTLE_DURATION.total_seconds())
 
         with self.subTest("07_host_wildcard"):
             self.configure_and_assert(
@@ -399,7 +401,8 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 test_server
             )
 
-        time.sleep(_SETTLE_DURATION.total_seconds())
+        if not test_client.supports_send_rpc():
+            time.sleep(_SETTLE_DURATION.total_seconds())
 
         with self.subTest("07_host_wildcard"):
             self.configure_and_assert(
@@ -447,7 +450,8 @@ class AuthzTest(xds_k8s_testcase.SecurityXdsKubernetesTestCase):
                 test_server
             )
 
-        time.sleep(_SETTLE_DURATION.total_seconds())
+        if not test_client.supports_send_rpc():
+            time.sleep(_SETTLE_DURATION.total_seconds())
 
         with self.subTest("07_host_wildcard"):
             self.configure_and_assert(

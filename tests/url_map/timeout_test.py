@@ -96,6 +96,23 @@ class TestTimeoutInRouteRule(_BaseXdsTimeOutTestCase):
         return True
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=(("rpc-behavior", "sleep-4"),),
+                timeout_ms=10000,
+                expected_status=grpc.StatusCode.DEADLINE_EXCEEDED,
+            )
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
+                request_metadata=(("rpc-behavior", "sleep-4"),),
+                timeout_ms=10000,
+                expected_status=grpc.StatusCode.OK,
+            )
+            return
+
         self.configure_and_send(
             test_client,
             rpc_types=grpc_testing.RPC_TYPES_BOTH_CALLS,
@@ -136,6 +153,16 @@ class TestTimeoutInApplication(_BaseXdsTimeOutTestCase):
         return True
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=(("rpc-behavior", "sleep-2"),),
+                timeout_ms=1000,
+                expected_status=grpc.StatusCode.DEADLINE_EXCEEDED,
+            )
+            return
+
         self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_UNARY_CALL,),
@@ -167,6 +194,14 @@ class TestTimeoutNotExceeded(_BaseXdsTimeOutTestCase):
         return True
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                expected_status=grpc.StatusCode.OK,
+            )
+            return
+
         self.configure_and_send(
             test_client,
             # UnaryCall only with no sleep; calls succeed.

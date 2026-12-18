@@ -382,6 +382,70 @@ class XdsUrlMapTestCase(
         )
         return grpc_testing.RpcDistributionStats.from_message(lb_stats)
 
+    def assertSendRpc(
+        self,
+        test_client: XdsTestClient,
+        *,
+        rpc_type: str = grpc_testing.RPC_TYPE_UNARY_CALL,
+        expected_status: grpc.StatusCode = grpc.StatusCode.OK,
+        request_metadata: Optional[grpc_testing.SendRpcMetadata] = None,
+        timeout_ms: int = 0,
+        expected_peer_is_alternative: Optional[bool] = None,
+    ) -> grpc_testing.SendRpcResponse:
+        """Send a single synchronous RPC and assert its status and routed peer."""
+        expected_code = expected_status.value[0]
+        if expected_status != grpc.StatusCode.UNAVAILABLE:
+            retryer = retryers.constant_retryer(
+                wait_fixed=_timedelta(seconds=1),
+                timeout=_timedelta(seconds=30),
+                check_result=lambda r: r.status_code
+                != grpc.StatusCode.UNAVAILABLE.value[0],
+            )
+            resp = retryer(
+                test_client.send_rpc,
+                rpc_type=rpc_type,
+                request_metadata=request_metadata,
+                timeout_ms=timeout_ms,
+            )
+        else:
+            resp = test_client.send_rpc(
+                rpc_type=rpc_type,
+                request_metadata=request_metadata,
+                timeout_ms=timeout_ms,
+            )
+
+        logging.info(
+            "[%s] << SendRpc(%s) status=%s peer=%s latency_ms=%s msg=%r",
+            test_client.hostname,
+            rpc_type,
+            resp.status_code,
+            resp.peer,
+            resp.latency_ms,
+            resp.status_message,
+        )
+        self.assertEqual(
+            resp.status_code,
+            expected_code,
+            f"SendRpc({rpc_type}) expected status {expected_status.name} "
+            f"({expected_code}), got code={resp.status_code} "
+            f"msg={resp.status_message!r} peer={resp.peer!r} "
+            f"latency_ms={resp.latency_ms}",
+        )
+        if expected_peer_is_alternative is True:
+            self.assertIn(
+                "alternative",
+                resp.peer,
+                f"Expected alternative backend peer, got {resp.peer!r}",
+            )
+        elif expected_peer_is_alternative is False:
+            self.assertTrue(resp.peer, "Expected non-empty default backend peer")
+            self.assertNotIn(
+                "alternative",
+                resp.peer,
+                f"Expected default backend peer, got {resp.peer!r}",
+            )
+        return resp
+
     def assertNumEndpoints(
         self,
         xds_config: grpc_csds.DumpedXdsConfig,

@@ -100,6 +100,20 @@ class TestRetryUpTo3AttemptsAndFail(xds_url_map_testcase.XdsUrlMapTestCase):
         self.assertEqual("unavailable", retry_config["retryOn"])
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=(
+                    (
+                        _RPC_BEHAVIOR_HEADER_NAME,
+                        "succeed-on-retry-attempt-4,error-code-14",
+                    ),
+                ),
+                expected_status=grpc.StatusCode.UNAVAILABLE,
+            )
+            return
+
         self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_UNARY_CALL,),
@@ -151,6 +165,20 @@ class TestRetryUpTo4AttemptsAndSucceed(xds_url_map_testcase.XdsUrlMapTestCase):
         self.assertEqual("unavailable", retry_config["retryOn"])
 
     def rpc_distribution_validate(self, test_client: XdsTestClient):
+        if test_client.supports_send_rpc():
+            self.assertSendRpc(
+                test_client,
+                rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
+                request_metadata=(
+                    (
+                        _RPC_BEHAVIOR_HEADER_NAME,
+                        "succeed-on-retry-attempt-4,error-code-14",
+                    ),
+                ),
+                expected_status=grpc.StatusCode.OK,
+            )
+            return
+
         self.configure_and_send(
             test_client,
             rpc_types=(grpc_testing.RPC_TYPE_UNARY_CALL,),
