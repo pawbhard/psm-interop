@@ -53,6 +53,12 @@ readonly PSM_TESTS="${PSM_TESTS:-}"
 # In addition, can be used to run a single test in a suite. F.e. to run only test_mtls in security_test:
 # PSM_TESTS="security_test" PSM_EXTRA_FLAGS="SecurityTest.test_mtls"
 readonly PSM_EXTRA_FLAGS="${PSM_EXTRA_FLAGS:-}"
+# Optional space-separated list of client languages for multi-client fan-out
+# against a single canonical server (e.g. "cpp java go python node").
+readonly PSM_CLIENT_LANGUAGES="${PSM_CLIENT_LANGUAGES:-}"
+# Optional Docker tag override for multi-client images (defaults to
+# TESTING_VERSION with any leading "dev-" stripped, e.g. "v1.83.x" or "master").
+readonly PSM_CLIENT_IMAGE_TAG="${PSM_CLIENT_IMAGE_TAG:-}"
 
 
 # --- LB TESTS ------------------------
@@ -527,7 +533,9 @@ psm::run::test_suite() {
   export GRPC_LANGUAGE
   export KUBE_CONTEXT
   export PS4
+  export PSM_CLIENT_IMAGE_TAG_RESOLVED
   export PSM_EXTRA_FLAGS
+  export PSM_MULTI_CLIENT_IMAGES
   export SECONDARY_KUBE_CONTEXT
   export SERVER_IMAGE_NAME
   export SERVER_IMAGE_USE_CANONICAL
@@ -601,11 +609,19 @@ psm::run::test() {
     "--log_dir=${out_dir}"
     "--xml_output_file=${out_dir}/sponge_log.xml"
     "--testing_version=${TESTING_VERSION}"
-    "--client_image=${CLIENT_IMAGE_NAME}:${GIT_COMMIT}"
   )
 
+  if [[ -n "${PSM_MULTI_CLIENT_IMAGES}" ]]; then
+    PSM_TEST_FLAGS+=("--client_images=${PSM_MULTI_CLIENT_IMAGES}")
+  else
+    PSM_TEST_FLAGS+=("--client_image=${CLIENT_IMAGE_NAME}:${GIT_COMMIT}")
+  fi
+
   # Some test suites have canonical server image configured in the flagfiles.
-  if [[ -z "${SERVER_IMAGE_USE_CANONICAL}" ]]; then
+  if [[ -n "${PSM_MULTI_CLIENT_IMAGES}" ]]; then
+    # Multi-client mode runs client-only tests against the canonical server.
+    PSM_TEST_FLAGS+=("--server_image=${SERVER_IMAGE_NAME}:${PSM_CLIENT_IMAGE_TAG_RESOLVED}")
+  elif [[ -z "${SERVER_IMAGE_USE_CANONICAL}" ]]; then
     PSM_TEST_FLAGS+=("--server_image=${SERVER_IMAGE_NAME}:${GIT_COMMIT}")
   fi
 
@@ -654,8 +670,57 @@ psm::setup::generic_test_suite() {
   local test_suite="${1:?${FUNCNAME[0]} missing the test suite argument}"
   "psm::${test_suite}::setup"
   psm::setup::test_driver
-  psm::build::docker_images_if_needed
+  psm::setup::multi_client_images
+  if [[ -n "${PSM_MULTI_CLIENT_IMAGES}" && "${PSM_FORCE_IMAGE_BUILD}" != "1" ]]; then
+    psm::tools::log "Skipping per-language Docker image build in multi-client mode"
+  else
+    psm::build::docker_images_if_needed
+  fi
   psm::setup::get_tests "${test_suite}"
+}
+
+#######################################
+# Builds comma-separated --client_images value when PSM_CLIENT_LANGUAGES is set.
+# Globals:
+#   PSM_CLIENT_LANGUAGES: Space-separated list of languages (e.g. "cpp java go")
+#   PSM_CLIENT_IMAGE_TAG: Optional tag override
+#   TESTING_VERSION: Version branch under test
+#   DOCKER_REGISTRY: Docker registry host
+#   PSM_MULTI_CLIENT_IMAGES: Populated with lang=image,... list
+#   PSM_CLIENT_IMAGE_TAG_RESOLVED: Populated with resolved image tag
+#######################################
+psm::setup::multi_client_images() {
+  PSM_MULTI_CLIENT_IMAGES=""
+  PSM_CLIENT_IMAGE_TAG_RESOLVED=""
+  if [[ -z "${PSM_CLIENT_LANGUAGES}" ]]; then
+    return
+  fi
+
+  local image_tag="${PSM_CLIENT_IMAGE_TAG:-${TESTING_VERSION#dev-}}"
+  if [[ -z "${image_tag}" || "${image_tag}" == "dev" ]]; then
+    image_tag="master"
+  fi
+  PSM_CLIENT_IMAGE_TAG_RESOLVED="${image_tag}"
+
+  local -a langs entries
+  IFS=' ' read -r -a langs <<< "${PSM_CLIENT_LANGUAGES}"
+  local lang
+  for lang in "${langs[@]}"; do
+    case "${lang}" in
+      cpp | java | go | python | node)
+        entries+=("${lang}=${DOCKER_REGISTRY}/grpc-testing/psm-interop/${lang}-client:${image_tag}")
+        ;;
+      *)
+        psm::tools::log "Unknown language in PSM_CLIENT_LANGUAGES: ${lang}"
+        exit 1
+        ;;
+    esac
+  done
+
+  local IFS=','
+  PSM_MULTI_CLIENT_IMAGES="${entries[*]}"
+  export PSM_CLIENT_IMAGE_TAG_RESOLVED
+  psm::tools::log "Multi-client mode enabled (tag=${image_tag}): ${PSM_MULTI_CLIENT_IMAGES}"
 }
 
 psm::setup::get_tests() {
@@ -670,6 +735,23 @@ psm::setup::get_tests() {
     fi
   else
     "psm::${test_suite}::get_tests"
+    if [[ -n "${PSM_MULTI_CLIENT_IMAGES}" ]]; then
+      local -a filtered_tests=()
+      local t
+      for t in "${TESTS[@]}"; do
+        case "${t}" in
+          app_net_csm_observability_test | bootstrap_generator_test | \
+          gamma.csm_observability_test | gamma.csm_observability_with_injection_test | \
+          security_test | authz_test)
+            psm::tools::log "Skipping server-config test in multi-client mode: ${t}"
+            ;;
+          *)
+            filtered_tests+=("${t}")
+            ;;
+        esac
+      done
+      TESTS=("${filtered_tests[@]}")
+    fi
   fi
 
   psm::tools::log "Tests in ${test_suite} test suite:"
