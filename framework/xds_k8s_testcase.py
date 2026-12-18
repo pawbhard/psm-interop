@@ -138,6 +138,7 @@ class XdsKubernetesBaseTestCase(
     # have this class extend the new class adding kubernetes specific resources.
     lang_spec: TestConfig
     client_images: dict[str, str]
+    skipped_client_images: dict[str, str]
     client_namespace: str
     client_runner: KubernetesClientRunner
     client_runners: dict[str, KubernetesClientRunner]
@@ -189,20 +190,46 @@ class XdsKubernetesBaseTestCase(
         logger.info("----- Testing %s -----", cls.__name__)
         logger.info("Logs timezone: %s", time.localtime().tm_zone)
 
-        lang_spec = parse_lang_spec_from_flags()
-
-        # Currently it's possible to lang_spec.server_lang to be out of sync
-        # with the server_image when a test_suite overrides the server_image
-        # at the end of its setUpClass().
-        # A common example is overriding the server image to canonical.
-        # This can be fixed by moving server image overrides to its own
-        # class method and re-parsing the lang spec.
-        # TODO(sergiitk): provide custom server_image_override(TestConfig)
-
-        # Raises unittest.SkipTest if given client/server/version does not
-        # support current test case.
-        evaluate_is_supported(lang_spec, cls.is_supported)
-        cls.lang_spec = lang_spec
+        cls.multi_client_mode = bool(xds_k8s_flags.CLIENT_IMAGES.value)
+        cls.skipped_client_images = {}
+        if cls.multi_client_mode:
+            raw_images = xds_k8s_flags.parse_client_images(
+                xds_k8s_flags.CLIENT_IMAGES.value
+            )
+            server_lang = skips.get_lang(xds_k8s_flags.SERVER_IMAGE.value)
+            supported_images: dict[str, str] = {}
+            for lang, image in raw_images.items():
+                per_lang_spec = TestConfig(
+                    client_lang=skips.get_lang(image),
+                    server_lang=server_lang,
+                    version=xds_flags.TESTING_VERSION.value,
+                )
+                if cls.is_supported(per_lang_spec):
+                    supported_images[lang] = image
+                else:
+                    reason = f"Unsupported test config: {per_lang_spec}"
+                    logger.info("Skipping client (%s): %s", lang, reason)
+                    cls.skipped_client_images[lang] = reason
+            if not supported_images:
+                raise absltest.SkipTest(
+                    "No supported languages in --client_images:"
+                    f" {cls.skipped_client_images}"
+                )
+            cls.client_images = supported_images
+            first_image = next(iter(supported_images.values()))
+            lang_spec = TestConfig(
+                client_lang=skips.get_lang(first_image),
+                server_lang=server_lang,
+                version=xds_flags.TESTING_VERSION.value,
+            )
+            cls.lang_spec = lang_spec
+        else:
+            lang_spec = parse_lang_spec_from_flags()
+            evaluate_is_supported(lang_spec, cls.is_supported)
+            cls.lang_spec = lang_spec
+            cls.client_images = xds_k8s_flags.parse_client_images(
+                [], fallback_client_image=xds_k8s_flags.CLIENT_IMAGE.value
+            )
 
         # Must be called before KubernetesApiManager or GcpApiManager init.
         xds_flags.set_socket_default_timeout_from_flag()
@@ -242,11 +269,6 @@ class XdsKubernetesBaseTestCase(
         cls.server_xds_authority = xds_flags.SERVER_XDS_AUTHORITY.value
 
         # Test client
-        cls.multi_client_mode = bool(xds_k8s_flags.CLIENT_IMAGES.value)
-        cls.client_images = xds_k8s_flags.parse_client_images(
-            xds_k8s_flags.CLIENT_IMAGES.value,
-            fallback_client_image=xds_k8s_flags.CLIENT_IMAGE.value,
-        )
         cls.client_image = xds_k8s_flags.CLIENT_IMAGE.value
         if not cls.client_image and cls.client_images:
             cls.client_image = next(iter(cls.client_images.values()))
@@ -1380,37 +1402,11 @@ class IsolatedXdsKubernetesTestCase(
         self.server_runner = self.initKubernetesServerRunner()
 
         # Test Client runner(s)
-        self.client_namespace = KubernetesClientRunner.make_namespace_name(
-            self.resource_prefix, self.resource_suffix
-        )
-        self.client_runners: dict[str, KubernetesClientRunner] = {}
-        self._multi_client_start_monotonic: float = time.monotonic()
-        self._multi_client_results: dict[str, dict[str, Any]] = {}
-        if self.multi_client_mode:
-            for lang, image in self.client_images.items():
-                client_ns = KubernetesClientRunner.make_namespace_name(
-                    self.resource_prefix, f"{self.resource_suffix}-{lang}"
-                )
-                self.client_runners[lang] = self.initKubernetesClientRunner(
-                    namespace_name=client_ns,
-                    deployment_name=f"{self.client_name}-{lang}",
-                    image_name=image,
-                    deployment_args=ClientDeploymentArgs(
-                        enable_dualstack=self.enable_dualstack
-                    ),
-                )
-                self._multi_client_results[lang] = {
-                    "steps": [],
-                    "errors": [],
-                }
-            self.client_runner = next(iter(self.client_runners.values()))
-        else:
-            self.client_runner = self.initKubernetesClientRunner(
-                deployment_args=ClientDeploymentArgs(
-                    enable_dualstack=self.enable_dualstack
-                )
+        self._init_client_runners(
+            deployment_args=ClientDeploymentArgs(
+                enable_dualstack=self.enable_dualstack
             )
-            self.client_runners = {"default": self.client_runner}
+        )
 
         # Create healthcheck firewall rules if necessary.
         if self.ensure_firewall:
@@ -1429,6 +1425,33 @@ class IsolatedXdsKubernetesTestCase(
             #  but we should find a better approach.
             self.server_xds_port = self.td.find_unused_forwarding_rule_port()
             logger.info("Found unused xds port: %s", self.server_xds_port)
+
+    def _init_client_runners(self, **kwargs) -> None:
+        self.client_namespace = KubernetesClientRunner.make_namespace_name(
+            self.resource_prefix, self.resource_suffix
+        )
+        self.client_runners: dict[str, KubernetesClientRunner] = {}
+        self._multi_client_start_monotonic: float = time.monotonic()
+        self._multi_client_results: dict[str, dict[str, Any]] = {}
+        if self.multi_client_mode:
+            for lang, image in self.client_images.items():
+                client_ns = KubernetesClientRunner.make_namespace_name(
+                    self.resource_prefix, f"{self.resource_suffix}-{lang}"
+                )
+                self.client_runners[lang] = self.initKubernetesClientRunner(
+                    namespace_name=client_ns,
+                    deployment_name=f"{self.client_name}-{lang}",
+                    image_name=image,
+                    **kwargs,
+                )
+                self._multi_client_results[lang] = {
+                    "steps": [],
+                    "errors": [],
+                }
+            self.client_runner = next(iter(self.client_runners.values()))
+        else:
+            self.client_runner = self.initKubernetesClientRunner(**kwargs)
+            self.client_runners = {"default": self.client_runner}
 
     def createRandomSuffix(self):
         if self.resource_suffix_randomize:
@@ -1644,6 +1667,57 @@ class IsolatedXdsKubernetesTestCase(
                 xml_path,
                 "FAILED" if errors else "PASSED",
             )
+        for lang, reason in getattr(self, "skipped_client_images", {}).items():
+            lang_dir = root_dir / lang
+            lang_dir.mkdir(parents=True, exist_ok=True)
+            testsuites = ET.Element(
+                "testsuites",
+                attrib={
+                    "name": "",
+                    "tests": "1",
+                    "failures": "0",
+                    "errors": "0",
+                    "skipped": "1",
+                    "time": "0.000",
+                    "timestamp": now_iso,
+                },
+            )
+            testsuite = ET.SubElement(
+                testsuites,
+                "testsuite",
+                attrib={
+                    "name": suite_name,
+                    "tests": "1",
+                    "failures": "0",
+                    "errors": "0",
+                    "skipped": "1",
+                    "time": "0.000",
+                    "timestamp": now_iso,
+                },
+            )
+            testcase = ET.SubElement(
+                testsuite,
+                "testcase",
+                attrib={
+                    "name": method_name,
+                    "status": "notrun",
+                    "result": "suppressed",
+                    "time": "0.000",
+                    "classname": classname,
+                    "timestamp": now_iso,
+                },
+            )
+            ET.SubElement(testcase, "skipped", attrib={"message": reason})
+            xml_path = lang_dir / "sponge_log.xml"
+            ET.ElementTree(testsuites).write(
+                xml_path, encoding="utf-8", xml_declaration=True
+            )
+            (lang_dir / "sponge_log.log").write_text(
+                f"Language: {lang}\nResult: SKIPPED\nReason: {reason}\n",
+                encoding="utf-8",
+            )
+            written[lang] = xml_path
+
         return written
 
     def cleanup(self):
@@ -1684,6 +1758,8 @@ class IsolatedXdsKubernetesTestCase(
 class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
     """Regular test case base class for testing PSM features in isolation."""
 
+    use_canonical_server_for_multi_client: bool = True
+
     @classmethod
     def setUpClass(cls):
         """Hook method for setting up class fixture before running tests in
@@ -1694,6 +1770,12 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
             cls.server_maintenance_port = (
                 KubernetesServerRunner.DEFAULT_MAINTENANCE_PORT
             )
+        if (
+            cls.multi_client_mode
+            and cls.use_canonical_server_for_multi_client
+            and xds_k8s_flags.SERVER_IMAGE_CANONICAL.value
+        ):
+            cls.server_image = xds_k8s_flags.SERVER_IMAGE_CANONICAL.value
 
     def initTrafficDirectorManager(self) -> TrafficDirectorManager:
         return TrafficDirectorManager(

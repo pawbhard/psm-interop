@@ -78,11 +78,8 @@ class GammaXdsKubernetesTestCase(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         )
         self.server_runner = self.initKubernetesServerRunner()
 
-        # Test Client runner
-        self.client_namespace = KubernetesClientRunner.make_namespace_name(
-            self.resource_prefix, self.resource_suffix
-        )
-        self.client_runner = self.initKubernetesClientRunner()
+        # Test Client runner(s)
+        self._init_client_runners()
 
         # Cleanup.
         # TODO(sergiitk): do we need this?

@@ -42,6 +42,8 @@ class CustomLbTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         https://github.com/grpc/grpc/blob/master/doc/xds-test-descriptions.md#server
         """
         super().setUpClass()
+        if cls.multi_client_mode:
+            return
         client_lang = cls.lang_spec.client_lang
 
         # gRPC Java implemented server "error-code-" rpc-behavior in v1.47.x.
@@ -118,19 +120,27 @@ class CustomLbTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             self.setupServerBackends()
 
         with self.subTest("7_start_test_client"):
-            test_client: _XdsTestClient = self.startTestClient(test_server)
+            test_clients: dict[str, _XdsTestClient] = self.startTestClients(
+                test_server
+            )
 
-        with self.subTest("8_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "8_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
         # Verify status codes from the servers have the configured one.
-        with self.subTest("9_test_server_returned_configured_status_code"):
-            self.assertRpcStatusCodes(
-                test_client,
+        self.forEachClient(
+            test_clients,
+            "9_test_server_returned_configured_status_code",
+            lambda client: self.assertRpcStatusCodes(
+                client,
                 expected_status=_EXPECTED_STATUS,
                 duration=datetime.timedelta(seconds=10),
                 method=grpc_testing.RPC_TYPE_UNARY_CALL,
-            )
+            ),
+        )
 
 
 if __name__ == "__main__":

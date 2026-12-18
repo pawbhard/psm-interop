@@ -62,15 +62,21 @@ class ApiListenerTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         with self.subTest("06_add_server_backends_to_backend_services"):
             self.setupServerBackends()
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(test_server)
+            test_clients = self.startTestClients(test_server)
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_test_server_received_rpcs"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_test_server_received_rpcs",
+            self.assertSuccessfulRpcs,
+        )
 
         with self.subTest("10_create_alternate_url_map"):
             self.td.create_alternative_url_map(
@@ -95,34 +101,47 @@ class ApiListenerTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 self.server_xds_port, ip_address="10.10.10.10"
             )
 
-        with self.subTest("13_test_server_received_rpcs_with_two_url_maps"):
-            self.assertSuccessfulRpcs(test_client)
-            dumped_config = test_client.csds.fetch_client_status_parsed(
+        previous_rds_version_by_client: dict[int, str] = {}
+
+        def _check_two_url_maps(client: _XdsTestClient) -> None:
+            self.assertSuccessfulRpcs(client)
+            dumped_config = client.csds.fetch_client_status_parsed(
                 log_level=logging.INFO
             )
             self.assertIsNotNone(dumped_config)
-            previous_route_config_version = dumped_config.rds_version
+            previous_rds_version_by_client[id(client)] = (
+                dumped_config.rds_version
+            )
             logger.info(
                 (
                     "received client config from CSDS with two url maps, "
                     "dump config: %s, rds version: %s"
                 ),
                 dumped_config,
-                previous_route_config_version,
+                dumped_config.rds_version,
             )
+
+        self.forEachClient(
+            test_clients,
+            "13_test_server_received_rpcs_with_two_url_maps",
+            _check_two_url_maps,
+        )
 
         with self.subTest("14_delete_one_url_map_target_proxy_forwarding_rule"):
             self.td.delete_forwarding_rule()
             self.td.delete_target_grpc_proxy()
             self.td.delete_url_map()
 
-        with self.subTest("15_test_server_continues_to_receive_rpcs"):
-            self.assertRouteConfigUpdateTrafficHandoff(
-                test_client,
-                previous_route_config_version,
+        self.forEachClient(
+            test_clients,
+            "15_test_server_continues_to_receive_rpcs",
+            lambda client: self.assertRouteConfigUpdateTrafficHandoff(
+                client,
+                previous_rds_version_by_client[id(client)],
                 _TD_CONFIG_RETRY_WAIT_SEC,
                 xds_k8s_testcase._TD_CONFIG_MAX_WAIT_SEC,
-            )
+            ),
+        )
 
 
 if __name__ == "__main__":

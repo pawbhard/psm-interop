@@ -48,17 +48,23 @@ class AppNetTest(xds_k8s_testcase.AppNetXdsKubernetesTestCase):
         with self.subTest("5_setup_server_backends"):
             self.setupServerBackends()
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("6_start_test_client"):
-            test_client = self.startTestClient(
+            test_clients = self.startTestClients(
                 test_server, config_mesh=self.td.mesh.name
             )
 
-        with self.subTest("7_assert_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "7_assert_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("8_assert_successful_rpcs"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "8_assert_successful_rpcs",
+            self.assertSuccessfulRpcs,
+        )
 
 
 if __name__ == "__main__":

@@ -205,34 +205,46 @@ class CircuitBreakingTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 circuit_breakers={"maxRequests": _INITIAL_EMPTY_MAX_REQUESTS}
             )
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("08_start_test_client"):
-            test_client = self.startTestClient(
+            test_clients = self.startTestClients(
                 default_test_server, rpc="UnaryCall,EmptyCall", qps=_QPS
             )
 
-        with self.subTest("09_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("10_test_server_received_rpcs_from_test_client"):
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, (default_test_server, alternate_test_server)
-            )
+        self.forEachClient(
+            test_clients,
+            "10_test_server_received_rpcs_from_test_client",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, (default_test_server, alternate_test_server)
+            ),
+        )
 
-        with self.subTest("11_wait_for_circuit_breaker_configs_propagation"):
+        def _wait_initial_cb_config(client: _XdsTestClient) -> None:
             self.assertCdsCircuitBreakerRequestsLimit(
-                test_client,
+                client,
                 self.td.backend_service.name,
                 _INITIAL_UNARY_MAX_REQUESTS,
             )
             self.assertCdsCircuitBreakerRequestsLimit(
-                test_client,
+                client,
                 self.td.alternative_backend_service.name,
                 _INITIAL_EMPTY_MAX_REQUESTS,
             )
 
-        with self.subTest("12_configure_client_with_keep_open"):
-            test_client.update_config.configure(
+        self.forEachClient(
+            test_clients,
+            "11_wait_for_circuit_breaker_configs_propagation",
+            _wait_initial_cb_config,
+        )
+
+        def _configure_keep_open(client: _XdsTestClient) -> None:
+            client.update_config.configure(
                 rpc_types=grpc_testing.RPC_TYPES_BOTH_CALLS,
                 metadata={
                     (
@@ -248,47 +260,63 @@ class CircuitBreakingTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 },
                 timeout_sec=20,
             )
+
+        self.forEachClient(
+            test_clients,
+            "12_configure_client_with_keep_open",
+            _configure_keep_open,
+        )
         # In the steady state, verify RPCs are within [threshold - QPS, threshold]
         # as there can be a scenario where QPS number of RPCs have been processed
         # at the server but the client has not started requesting the current
         # batch thereby resulting in a shortfall of QPS number of RPCs inflight.
         after_steady_state_shortfall = _QPS
 
-        with self.subTest("13_client_reaches_target_steady_state"):
+        def _assert_initial_steady_state(client: _XdsTestClient) -> None:
             self.assertClientEventuallyReachesSteadyState(
-                test_client,
+                client,
                 rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
                 num_rpcs=_INITIAL_UNARY_MAX_REQUESTS,
                 after_steady_state_allowed_shortfall_count=after_steady_state_shortfall,
             )
             self.assertClientEventuallyReachesSteadyState(
-                test_client,
+                client,
                 rpc_type=grpc_testing.RPC_TYPE_EMPTY_CALL,
                 num_rpcs=_INITIAL_EMPTY_MAX_REQUESTS,
                 after_steady_state_allowed_shortfall_count=after_steady_state_shortfall,
             )
+
+        self.forEachClient(
+            test_clients,
+            "13_client_reaches_target_steady_state",
+            _assert_initial_steady_state,
+        )
 
         with self.subTest("14_increase_backend_max_requests"):
             self.td.backend_service_patch_backends(
                 circuit_breakers={"maxRequests": _UPDATED_UNARY_MAX_REQUESTS}
             )
 
-        with self.subTest(
-            "15_wait_for_increased_circuit_breaker_config_propagation"
-        ):
-            self.assertCdsCircuitBreakerRequestsLimit(
-                test_client,
+        self.forEachClient(
+            test_clients,
+            "15_wait_for_increased_circuit_breaker_config_propagation",
+            lambda client: self.assertCdsCircuitBreakerRequestsLimit(
+                client,
                 self.td.backend_service.name,
                 _UPDATED_UNARY_MAX_REQUESTS,
-            )
+            ),
+        )
 
-        with self.subTest("16_client_reaches_increased_steady_state"):
-            self.assertClientEventuallyReachesSteadyState(
-                test_client,
+        self.forEachClient(
+            test_clients,
+            "16_client_reaches_increased_steady_state",
+            lambda client: self.assertClientEventuallyReachesSteadyState(
+                client,
                 rpc_type=grpc_testing.RPC_TYPE_UNARY_CALL,
                 num_rpcs=_UPDATED_UNARY_MAX_REQUESTS,
                 after_steady_state_allowed_shortfall_count=after_steady_state_shortfall,
-            )
+            ),
+        )
 
 
 if __name__ == "__main__":

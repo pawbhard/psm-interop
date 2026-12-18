@@ -112,46 +112,64 @@ class FailoverTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 max_rate_per_endpoint=self.MAX_RATE_PER_ENDPOINT,
             )
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(default_test_servers[0])
+            test_clients = self.startTestClients(default_test_servers[0])
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_primary_locality_receives_requests"):
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, default_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "09_primary_locality_receives_requests",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, default_test_servers
+            ),
+        )
 
-        with self.subTest(
-            "10_secondary_locality_receives_no_requests_on_partial_primary_failure"
-        ):
+        with self.subTest("10a_set_first_primary_not_serving"):
             default_test_servers[0].set_not_serving()
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, default_test_servers[1:]
-            )
+        self.forEachClient(
+            test_clients,
+            "10_secondary_locality_receives_no_requests_on_partial_primary_failure",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, default_test_servers[1:]
+            ),
+        )
 
-        with self.subTest("11_gentle_failover"):
+        with self.subTest("11a_set_second_primary_not_serving"):
             default_test_servers[1].set_not_serving()
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, default_test_servers[2:] + alternate_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "11_gentle_failover",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, default_test_servers[2:] + alternate_test_servers
+            ),
+        )
 
-        with self.subTest(
-            "12_secondary_locality_receives_requests_on_primary_failure"
-        ):
+        with self.subTest("12a_set_third_primary_not_serving"):
             default_test_servers[2].set_not_serving()
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, alternate_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "12_secondary_locality_receives_requests_on_primary_failure",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, alternate_test_servers
+            ),
+        )
 
-        with self.subTest("13_traffic_resumes_to_healthy_backends"):
+        with self.subTest("13a_restore_primary_backends"):
             for i in range(self.REPLICA_COUNT):
                 default_test_servers[i].set_serving()
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, default_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "13_traffic_resumes_to_healthy_backends",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, default_test_servers
+            ),
+        )
 
 
 if __name__ == "__main__":

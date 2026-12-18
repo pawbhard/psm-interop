@@ -86,34 +86,48 @@ class RemoveNegTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             self.setupServerBackends()
             self.setupServerBackends(server_runner=self.alternate_server_runner)
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(default_test_servers[0])
+            test_clients = self.startTestClients(default_test_servers[0])
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
 
-        with self.subTest("10_remove_neg_alternate"):
+        with self.subTest("10a_remove_neg_alternate"):
             self.removeServerBackends(
                 server_runner=self.alternate_server_runner
             )
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, default_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "10_remove_neg_alternate",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, default_test_servers
+            ),
+        )
 
-        with self.subTest("11_remove_neg_main"):
+        with self.subTest("11a_remove_neg_main"):
             # Bring up alternate backend and remove the main one
             # This extra step is done so we verify both backends were running fine.
             # Note: We do it this way instead of asserting that RPCs reach both server (before step 10)
             # Because that fails sometime as both servers might end up in diffrent priorities.
             self.setupServerBackends(server_runner=self.alternate_server_runner)
             self.removeServerBackends()
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, same_zone_test_servers
-            )
+        self.forEachClient(
+            test_clients,
+            "11_remove_neg_main",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, same_zone_test_servers
+            ),
+        )
 
 
 if __name__ == "__main__":

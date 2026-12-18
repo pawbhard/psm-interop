@@ -101,20 +101,22 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             self.assertHealthyEndpointsCount(temp_client, _REPLICA_COUNT)
             self.client_runner.cleanup(force_namespace=False)
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(
+            test_clients = self.startTestClients(
                 test_servers[0],
                 rpc="EmptyCall",
                 metadata="EmptyCall:%s:123" % _TEST_AFFINITY_METADATA_KEY,
             )
+
+        def _validate_affinity_csds(client: _XdsTestClient) -> None:
             # Validate the number of received endpoints and affinity configs.
-            parsed = test_client.csds.fetch_client_status_parsed(
+            parsed = client.csds.fetch_client_status_parsed(
                 log_level=logging.INFO
             )
             self.assertIsNotNone(parsed)
             logging.info("Client received CSDS response: %s", parsed)
-            self.assertHealthyEndpointsCount(test_client, _REPLICA_COUNT)
+            self.assertHealthyEndpointsCount(client, _REPLICA_COUNT)
             self.assertEqual(
                 parsed.rds["virtualHosts"][0]["routes"][0]["route"][
                     "hashPolicy"
@@ -123,22 +125,35 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             )
             self.assertEqual(parsed.cds[0]["lbPolicy"], "RING_HASH")
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "07a_validate_affinity_csds",
+            _validate_affinity_csds,
+        )
 
-        with self.subTest("09_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("10_first_100_affinity_rpcs_pick_same_backend"):
-            rpc_stats = self.getClientRpcStats(test_client, _RPC_COUNT)
+        self.forEachClient(
+            test_clients,
+            "09_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
+
+        first_backend_by_client: dict[int, str] = {}
+
+        def _check_first_100_affinity_rpcs(client: _XdsTestClient) -> None:
+            rpc_stats = self.getClientRpcStats(client, _RPC_COUNT)
             rpc_distribution = grpc_testing.RpcDistributionStats.from_message(
                 rpc_stats
             )
             self.assertEqual(1, rpc_distribution.num_peers)
 
-            # Check subchannel states.
-            # One should be READY.
-            ready_channels = test_client.find_subchannels_with_state(
+            # Check subchannel states. One should be READY.
+            ready_channels = client.find_subchannels_with_state(
                 _ChannelzChannelState.READY
             )
             self.assertLen(
@@ -150,29 +165,36 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                     f" {len(ready_channels)} instead."
                 ),
             )
-
-            # Any remaining subchannels may be in any state.
-
-            # Remember the backend inuse, and turn it down later.
-            first_backend_inuse = list(
+            first_backend_by_client[id(client)] = list(
                 rpc_distribution.raw["rpcsByPeer"].keys()
             )[0]
 
+        self.forEachClient(
+            test_clients,
+            "10_first_100_affinity_rpcs_pick_same_backend",
+            _check_first_100_affinity_rpcs,
+        )
+
+        turned_down_backends = set(first_backend_by_client.values())
         with self.subTest("11_turn_down_server_in_use"):
             for server in test_servers:
-                if server.hostname == first_backend_inuse:
+                if server.hostname in turned_down_backends:
                     server.set_not_serving()
 
-        with self.subTest("12_wait_for_unhealth_status_propagation"):
+        expected_healthy_after_turndown = _REPLICA_COUNT - len(
+            turned_down_backends
+        )
+
+        def _wait_for_unhealthy(client: _XdsTestClient) -> None:
             deadline = time.time() + _TD_PROPAGATE_TIMEOUT
             parsed = None
             try:
                 while time.time() < deadline:
-                    parsed = test_client.csds.fetch_client_status_parsed(
+                    parsed = client.csds.fetch_client_status_parsed(
                         log_level=logging.INFO
                     )
                     self.assertIsNotNone(parsed)
-                    if len(parsed.endpoints) == _REPLICA_COUNT - 1:
+                    if len(parsed.endpoints) == expected_healthy_after_turndown:
                         break
                     logging.info(
                         (
@@ -189,8 +211,14 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             finally:
                 logging.info("Client received CSDS response: %s", parsed)
 
-        with self.subTest("13_next_100_affinity_rpcs_pick_different_backend"):
-            rpc_stats = self.getClientRpcStats(test_client, _RPC_COUNT)
+        self.forEachClient(
+            test_clients,
+            "12_wait_for_unhealth_status_propagation",
+            _wait_for_unhealthy,
+        )
+
+        def _check_next_100_affinity_rpcs(client: _XdsTestClient) -> None:
+            rpc_stats = self.getClientRpcStats(client, _RPC_COUNT)
             rpc_distribution = grpc_testing.RpcDistributionStats.from_message(
                 rpc_stats
             )
@@ -198,7 +226,15 @@ class AffinityTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
             new_backend_inuse = list(rpc_distribution.raw["rpcsByPeer"].keys())[
                 0
             ]
-            self.assertNotEqual(new_backend_inuse, first_backend_inuse)
+            self.assertNotEqual(
+                new_backend_inuse, first_backend_by_client[id(client)]
+            )
+
+        self.forEachClient(
+            test_clients,
+            "13_next_100_affinity_rpcs_pick_different_backend",
+            _check_next_100_affinity_rpcs,
+        )
 
 
 if __name__ == "__main__":

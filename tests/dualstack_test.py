@@ -103,9 +103,10 @@ class DualStackTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
 
     def cleanup(self):
         self.td.cleanup(force=self.force_cleanup)
-        self.client_runner.cleanup(
-            force=self.force_cleanup, force_namespace=self.force_cleanup
-        )
+        for runner in self.client_runners.values():
+            runner.cleanup(
+                force=self.force_cleanup, force_namespace=self.force_cleanup
+            )
 
         # Don't set force_namespace: all runners share the same namespace.
         if self.v4_server_runner:
@@ -175,23 +176,32 @@ class DualStackTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 neg_name, neg_zones, max_rate_per_endpoint=5
             )
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("05_start_test_client"):
-            test_client = self.startTestClient(test_servers[0])
+            test_clients = self.startTestClients(test_servers[0])
 
-        with self.subTest("06_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "06_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("07_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "07_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
 
-        with self.subTest("08_confirm_all_servers_receive_traffic"):
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client,
+        self.forEachClient(
+            test_clients,
+            "08_confirm_all_servers_receive_traffic",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client,
                 test_servers,
                 retry_timeout=dt.timedelta(minutes=5),
                 retry_wait=dt.timedelta(seconds=5),
-            )
+            ),
+        )
 
 
 if __name__ == "__main__":

@@ -75,25 +75,31 @@ class AffinityTest(xds_gamma_testcase.GammaXdsKubernetesTestCase):
         # Default is round robin LB policy.
 
         with self.subTest("03_start_test_client"):
-            test_client: _XdsTestClient = self.startTestClient(test_servers[0])
+            test_clients: dict[str, _XdsTestClient] = self.startTestClients(
+                test_servers[0]
+            )
 
-        with self.subTest("04_send_first_RPC_and_retrieve_cookie"):
+        def _assert_ssa(client: _XdsTestClient) -> None:
             (
                 cookie,
                 chosen_server,
             ) = session_affinity_util.assert_eventually_retrieve_cookie_and_server(
-                self, test_client, test_servers
+                self, client, test_servers
             )
-
-        with self.subTest("05_send_RPCs_with_cookie"):
-            test_client.update_config.configure_unary(
+            client.update_config.configure_unary(
                 metadata=(
                     (grpc_testing.RPC_TYPE_UNARY_CALL, "cookie", cookie),
                 ),
             )
             self.assertRpcsEventuallyGoToGivenServers(
-                test_client, [chosen_server], 10
+                client, [chosen_server], 10
             )
+
+        self.forEachClient(
+            test_clients,
+            "04_verify_cookie_session_affinity",
+            _assert_ssa,
+        )
 
     def test_session_affinity_policy_with_route_target(self):
         test_servers: List[_XdsTestServer]
@@ -106,25 +112,31 @@ class AffinityTest(xds_gamma_testcase.GammaXdsKubernetesTestCase):
         # Default is round robin LB policy.
 
         with self.subTest("03_start_test_client"):
-            test_client: _XdsTestClient = self.startTestClient(test_servers[0])
+            test_clients: dict[str, _XdsTestClient] = self.startTestClients(
+                test_servers[0]
+            )
 
-        with self.subTest("04_send_first_RPC_and_retrieve_cookie"):
+        def _assert_ssa(client: _XdsTestClient) -> None:
             (
                 cookie,
                 chosen_server,
             ) = session_affinity_util.assert_eventually_retrieve_cookie_and_server(
-                self, test_client, test_servers
+                self, client, test_servers
             )
-
-        with self.subTest("05_send_RPCs_with_cookie"):
-            test_client.update_config.configure_unary(
+            client.update_config.configure_unary(
                 metadata=(
                     (grpc_testing.RPC_TYPE_UNARY_CALL, "cookie", cookie),
                 ),
             )
             self.assertRpcsEventuallyGoToGivenServers(
-                test_client, [chosen_server], 10
+                client, [chosen_server], 10
             )
+
+        self.forEachClient(
+            test_clients,
+            "04_verify_cookie_session_affinity",
+            _assert_ssa,
+        )
 
     def test_session_affinity_policy_with_service_target(self):
         test_servers: List[_XdsTestServer]
@@ -137,25 +149,31 @@ class AffinityTest(xds_gamma_testcase.GammaXdsKubernetesTestCase):
         # Default is round robin LB policy.
 
         with self.subTest("03_start_test_client"):
-            test_client: _XdsTestClient = self.startTestClient(test_servers[0])
+            test_clients: dict[str, _XdsTestClient] = self.startTestClients(
+                test_servers[0]
+            )
 
-        with self.subTest("04_send_first_RPC_and_retrieve_cookie"):
+        def _assert_ssa(client: _XdsTestClient) -> None:
             (
                 cookie,
                 chosen_server,
             ) = session_affinity_util.assert_eventually_retrieve_cookie_and_server(
-                self, test_client, test_servers
+                self, client, test_servers
             )
-
-        with self.subTest("05_send_RPCs_with_cookie"):
-            test_client.update_config.configure_unary(
+            client.update_config.configure_unary(
                 metadata=(
                     (grpc_testing.RPC_TYPE_UNARY_CALL, "cookie", cookie),
                 ),
             )
             self.assertRpcsEventuallyGoToGivenServers(
-                test_client, [chosen_server], 10
+                client, [chosen_server], 10
             )
+
+        self.forEachClient(
+            test_clients,
+            "04_verify_cookie_session_affinity",
+            _assert_ssa,
+        )
 
 
 if __name__ == "__main__":

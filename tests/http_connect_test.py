@@ -101,10 +101,13 @@ class HttpConnectTest(xds_k8s_testcase.AppNetXdsKubernetesTestCase):
 
     @override
     def initKubernetesClientRunner(self, **kwargs) -> KubernetesClientRunner:
+        deployment_args = kwargs.pop(
+            "deployment_args", ClientDeploymentArgs()
+        )
+        deployment_args.enable_http_connect = self.enable_http_connect
         return super().initKubernetesClientRunner(
-            deployment_args=ClientDeploymentArgs(
-                enable_http_connect=self.enable_http_connect,
-            )
+            deployment_args=deployment_args,
+            **kwargs,
         )
 
     def forward_proxy_service_attachment_name(self):
@@ -164,57 +167,64 @@ class HttpConnectTest(xds_k8s_testcase.AppNetXdsKubernetesTestCase):
         with self.subTest("06_setup_server_backends"):
             self.setupServerBackends()
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(
+            test_clients = self.startTestClients(
                 test_server, config_mesh=self.td.mesh.name
             )
 
-        with self.subTest("08_assert_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_assert_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_assert_xds_http_connect_config"):
-            xds_config = test_client.csds.fetch_client_status_parsed(
+        def _assert_http_connect_config(client: _XdsTestClient) -> None:
+            xds_config = client.csds.fetch_client_status_parsed(
                 log_level=logging.INFO
             )
-
-            # TODO(sreenithi): Remove before raising for review
             logger.info("CSDS DumpedXdsConfig:\n%s", xds_config)
-
-            # Assert only 1 cluster exists as we have only one backend service
             self.assertLen(xds_config.cds, 1)
-
-            # Verify CDS transportSocket is envoy.transport_sockets.http_11_proxy
             cluster = xds_config.cds[0]
             self.assertCdsHttpConnectTransportSocket(cluster)
-
-            # Assert only 1 endpoint exists as we have only one backend service
             self.assertLen(xds_config.eds, 1)
             cla = xds_config.eds[0]
             self.assertLen(cla.get("endpoints", []), 1)
-
             endpoint = cla["endpoints"][0]
             meta = endpoint.get("metadata", {})
-
             self.assertEdsHttpConnectProxyAddress(
                 meta, self.expected_http_connect_proxy
             )
-
             self.assertEdsTransportSocketNetworkType(meta)
 
-        with self.subTest("10_assert_successful_rpcs"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_assert_xds_http_connect_config",
+            _assert_http_connect_config,
+        )
 
-        with self.subTest("11_assert_channelz_http_connect_address"):
-            client_sock = test_client.get_active_server_channel_socket()
-            remote_addr = test_client.channelz.sock_address_to_str(
+        self.forEachClient(
+            test_clients,
+            "10_assert_successful_rpcs",
+            self.assertSuccessfulRpcs,
+        )
+
+        def _assert_channelz_proxy(client: _XdsTestClient) -> None:
+            client_sock = client.get_active_server_channel_socket()
+            remote_addr = client.channelz.sock_address_to_str(
                 client_sock.remote
             )
             logger.info(
                 "Active client socket addresses: %s",
-                test_client.channelz.sock_addresses_pretty(client_sock),
+                client.channelz.sock_addresses_pretty(client_sock),
             )
             self.assertEqual(remote_addr, self.expected_http_connect_proxy)
+
+        self.forEachClient(
+            test_clients,
+            "11_assert_channelz_http_connect_address",
+            _assert_channelz_proxy,
+        )
 
 
 if __name__ == "__main__":

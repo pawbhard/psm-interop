@@ -116,21 +116,29 @@ class OutlierDetectionTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         with self.subTest("06_add_server_backends_to_backend_services"):
             self.setupServerBackends()
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(
+            test_clients = self.startTestClients(
                 test_servers[0],
                 qps=_QPS,
             )
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_test_servers_received_rpcs_from_test_client"):
-            self.assertRpcsEventuallyGoToGivenServers(test_client, test_servers)
+        self.forEachClient(
+            test_clients,
+            "09_test_servers_received_rpcs_from_test_client",
+            lambda client: self.assertRpcsEventuallyGoToGivenServers(
+                client, test_servers
+            ),
+        )
 
-        with self.subTest("10_chosen_server_removed_by_outlier_detection"):
-            test_client.update_config.configure_unary(
+        def _assert_ejected(client: _XdsTestClient) -> None:
+            client.update_config.configure_unary(
                 metadata=(
                     (
                         grpc_testing.RPC_TYPE_UNARY_CALL,
@@ -139,14 +147,24 @@ class OutlierDetectionTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                     ),
                 ),
             )
-            self.assertRpcsEventuallyGoToGivenServers(
-                test_client, test_servers[1:]
-            )
+            self.assertRpcsEventuallyGoToGivenServers(client, test_servers[1:])
 
-        with self.subTest("11_ejected_server_returned_after_failures_stopped"):
+        self.forEachClient(
+            test_clients,
+            "10_chosen_server_removed_by_outlier_detection",
+            _assert_ejected,
+        )
+
+        def _assert_returned(client: _XdsTestClient) -> None:
             # Reset error injection via metadata.
-            test_client.update_config.configure_unary()
-            self.assertRpcsEventuallyGoToGivenServers(test_client, test_servers)
+            client.update_config.configure_unary()
+            self.assertRpcsEventuallyGoToGivenServers(client, test_servers)
+
+        self.forEachClient(
+            test_clients,
+            "11_ejected_server_returned_after_failures_stopped",
+            _assert_returned,
+        )
 
 
 if __name__ == "__main__":

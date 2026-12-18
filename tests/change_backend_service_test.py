@@ -97,30 +97,43 @@ class ChangeBackendServiceTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                 neg_name_alt, neg_zones_alt
             )
 
-        test_client: _XdsTestClient
+        test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):
-            test_client = self.startTestClient(default_test_servers[0])
+            test_clients = self.startTestClients(default_test_servers[0])
 
-        with self.subTest("08_test_client_xds_config_exists"):
-            self.assertXdsConfigExists(test_client)
+        self.forEachClient(
+            test_clients,
+            "08_test_client_xds_config_exists",
+            self.assertXdsConfigExists,
+        )
 
-        with self.subTest("09_test_server_received_rpcs_from_test_client"):
-            self.assertSuccessfulRpcs(test_client)
+        self.forEachClient(
+            test_clients,
+            "09_test_server_received_rpcs_from_test_client",
+            self.assertSuccessfulRpcs,
+        )
 
-        with self.subTest("10_change_backend_service"):
+        with self.subTest("10a_patch_url_map"):
             self.td.patch_url_map(
                 self.server_xds_host,
                 self.server_xds_port,
                 self.td.alternative_backend_service,
             )
 
+        def _assert_changed_backend(client: _XdsTestClient) -> None:
             self.assertRdsConfigUpdated(
-                test_client,
+                client,
                 expected_cluster_name=self.td.alternative_backend_service.name,
             )
             self.assertRpcsEventuallyGoToGivenServers(
-                test_client, same_zone_test_servers
+                client, same_zone_test_servers
             )
+
+        self.forEachClient(
+            test_clients,
+            "10_change_backend_service",
+            _assert_changed_backend,
+        )
 
 
 if __name__ == "__main__":
