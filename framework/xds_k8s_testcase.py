@@ -143,6 +143,7 @@ class XdsKubernetesBaseTestCase(
     client_runner: KubernetesClientRunner
     client_runners: dict[str, KubernetesClientRunner]
     multi_client_mode: bool = False
+    server_strategy: str = "create"
     ensure_firewall: bool = False
     firewall_allowed_ports: list[str]
     firewall_source_range: str = ""
@@ -260,6 +261,7 @@ class XdsKubernetesBaseTestCase(
             cls.resource_suffix = xds_flags.RESOURCE_SUFFIX.value
 
         # Test server
+        cls.server_strategy = xds_k8s_flags.SERVER_STRATEGY.value
         cls.server_image = xds_k8s_flags.SERVER_IMAGE.value
         cls.server_name = xds_flags.SERVER_NAME.value
         cls.server_port = xds_flags.SERVER_PORT.value
@@ -267,6 +269,17 @@ class XdsKubernetesBaseTestCase(
         cls.server_xds_host = xds_flags.SERVER_NAME.value
         cls.server_xds_port = xds_flags.SERVER_XDS_PORT.value
         cls.server_xds_authority = xds_flags.SERVER_XDS_AUTHORITY.value
+        if cls.server_strategy in ("keep", "reuse"):
+            if cls.resource_suffix_randomize or not cls.resource_suffix:
+                raise ValueError(
+                    f"--server_strategy={cls.server_strategy} requires a fixed"
+                    " --resource_suffix."
+                )
+            if not cls.server_xds_port:
+                raise ValueError(
+                    f"--server_strategy={cls.server_strategy} requires a"
+                    " non-zero --server_xds_port."
+                )
 
         # Test client
         cls.client_image = xds_k8s_flags.CLIENT_IMAGE.value
@@ -1409,7 +1422,7 @@ class IsolatedXdsKubernetesTestCase(
         )
 
         # Create healthcheck firewall rules if necessary.
-        if self.ensure_firewall:
+        if self.ensure_firewall and self.server_strategy != "reuse":
             self.td.create_firewall_rules(
                 allowed_ports=self.firewall_allowed_ports,
                 source_range=self.firewall_source_range,
@@ -1427,8 +1440,16 @@ class IsolatedXdsKubernetesTestCase(
             logger.info("Found unused xds port: %s", self.server_xds_port)
 
     def _init_client_runners(self, **kwargs) -> None:
+        # In keep/reuse modes, use a fresh random suffix for client namespaces
+        # so parallel or repeated reuse runs never collide on client pods.
+        if self.server_strategy in ("keep", "reuse"):
+            client_suffix = (
+                f"{self.resource_suffix}-{helpers_rand.random_resource_suffix()}"
+            )
+        else:
+            client_suffix = self.resource_suffix
         self.client_namespace = KubernetesClientRunner.make_namespace_name(
-            self.resource_prefix, self.resource_suffix
+            self.resource_prefix, client_suffix
         )
         self.client_runners: dict[str, KubernetesClientRunner] = {}
         self._multi_client_start_monotonic: float = time.monotonic()
@@ -1436,7 +1457,7 @@ class IsolatedXdsKubernetesTestCase(
         if self.multi_client_mode:
             for lang, image in self.client_images.items():
                 client_ns = KubernetesClientRunner.make_namespace_name(
-                    self.resource_prefix, f"{self.resource_suffix}-{lang}"
+                    self.resource_prefix, f"{client_suffix}-{lang}"
                 )
                 self.client_runners[lang] = self.initKubernetesClientRunner(
                     namespace_name=client_ns,
@@ -1484,9 +1505,10 @@ class IsolatedXdsKubernetesTestCase(
                 client_restarts[lang] = runner.get_pod_restarts(
                     runner.deployment
                 )
-            server_restarts = self.server_runner.get_pod_restarts(
-                self.server_runner.deployment
-            )
+            if self.server_strategy != "reuse":
+                server_restarts = self.server_runner.get_pod_restarts(
+                    self.server_runner.deployment
+                )
         except (retryers.RetryError, k8s.NotFound) as e:
             logger.exception(e)
 
@@ -1742,11 +1764,21 @@ class IsolatedXdsKubernetesTestCase(
         return written
 
     def cleanup(self):
-        self.td.cleanup(force=self.force_cleanup)
         for runner in self.client_runners.values():
             runner.cleanup(
                 force=self.force_cleanup, force_namespace=self.force_cleanup
             )
+        if self.server_strategy in ("keep", "reuse"):
+            logger.info(
+                "Skipping TD and server teardown for --server_strategy=%s"
+                " (reuse with: --server_strategy=reuse --resource_suffix=%s"
+                " --server_xds_port=%s)",
+                self.server_strategy,
+                self.resource_suffix,
+                self.server_xds_port,
+            )
+            return
+        self.td.cleanup(force=self.force_cleanup)
         self.server_runner.cleanup(
             force=self.force_cleanup, force_namespace=self.force_cleanup
         )
@@ -1861,18 +1893,59 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
     ) -> List[XdsTestServer]:
         if server_runner is None:
             server_runner = self.server_runner
-        test_servers = server_runner.run(
-            replica_count=replica_count,
-            test_port=self.server_port,
-            maintenance_port=self.server_maintenance_port,
-            **kwargs,
-        )
+        if self.server_strategy == "reuse":
+            test_servers = server_runner.attach_existing(
+                replica_count=replica_count,
+                test_port=self.server_port,
+                maintenance_port=self.server_maintenance_port,
+            )
+        else:
+            test_servers = server_runner.run(
+                replica_count=replica_count,
+                test_port=self.server_port,
+                maintenance_port=self.server_maintenance_port,
+                **kwargs,
+            )
         for test_server in test_servers:
             test_server.set_xds_address(
                 self.server_xds_host,
                 self.server_xds_port,
                 self.server_xds_authority,
             )
+        return test_servers
+
+    def setupClassicTdAndServers(
+        self,
+        *,
+        replica_count: int = 1,
+        backend_service_kwargs: Optional[dict[str, Any]] = None,
+    ) -> List[XdsTestServer]:
+        """Creates Classic TD + servers, or attaches to existing ones on reuse."""
+        if self.server_strategy == "reuse":
+            with self.subTest("00_attach_existing_test_servers"):
+                return self.startTestServers(replica_count=replica_count)
+
+        with self.subTest("00_create_health_check"):
+            self.td.create_health_check()
+
+        with self.subTest("01_create_backend_service"):
+            self.td.create_backend_service(**(backend_service_kwargs or {}))
+
+        with self.subTest("02_create_url_map"):
+            self.td.create_url_map(self.server_xds_host, self.server_xds_port)
+
+        with self.subTest("03_create_target_proxy"):
+            self.td.create_target_proxy()
+
+        with self.subTest("04_create_forwarding_rule"):
+            self.td.create_forwarding_rule(self.server_xds_port)
+
+        with self.subTest("05_start_test_servers"):
+            test_servers = self.startTestServers(replica_count=replica_count)
+
+        with self.subTest("06_add_server_backends_to_backend_service"):
+            self.setupServerBackends()
+
         return test_servers
 
     def startTestClient(
@@ -1981,6 +2054,39 @@ class AppNetXdsKubernetesTestCase(RegularXdsKubernetesTestCase):
             enable_dualstack=self.enable_dualstack,
             xds_server_region=self.xds_server_region,
         )
+
+    def setupAppNetTdAndServers(
+        self,
+        *,
+        replica_count: int = 1,
+    ) -> List[XdsTestServer]:
+        """Creates AppNet TD + servers, or attaches to existing ones on reuse."""
+        if self.server_strategy == "reuse":
+            with self.subTest("0_load_existing_mesh_and_servers"):
+                self.td.load_mesh()
+                return self.startTestServers(replica_count=replica_count)
+
+        with self.subTest("0_create_health_check"):
+            self.td.create_health_check()
+
+        with self.subTest("1_create_backend_service"):
+            self.td.create_backend_service()
+
+        with self.subTest("2_create_mesh"):
+            self.td.create_mesh()
+
+        with self.subTest("3_create_grpc_route"):
+            self.td.create_grpc_route(
+                self.server_xds_host, self.server_xds_port
+            )
+
+        with self.subTest("4_start_test_server"):
+            test_servers = self.startTestServers(replica_count=replica_count)
+
+        with self.subTest("5_setup_server_backends"):
+            self.setupServerBackends()
+
+        return test_servers
 
 
 class SecurityXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):

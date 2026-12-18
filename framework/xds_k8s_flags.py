@@ -71,6 +71,20 @@ CLIENT_IMAGES = flags.DEFINE_list(
         " takes precedence over --client_image in multi-client tests."
     ),
 )
+SERVER_STRATEGY = flags.DEFINE_enum(
+    "server_strategy",
+    default="create",
+    enum_values=["create", "keep", "reuse"],
+    help=(
+        "Lifecycle strategy for TD and test server resources: "
+        "'create' (default: create and tear down per test), "
+        "'keep' (create and keep warm after test; requires --resource_suffix "
+        "and non-zero --server_xds_port), or "
+        "'reuse' (attach to existing warm TD and server without creating or "
+        "deleting them; requires --resource_suffix and non-zero "
+        "--server_xds_port)."
+    ),
+)
 DEBUG_USE_PORT_FORWARDING = flags.DEFINE_bool(
     "debug_use_port_forwarding",
     default=False,

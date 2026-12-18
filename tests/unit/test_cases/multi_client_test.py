@@ -293,6 +293,56 @@ class MultiClientFanOutTest(absltest.TestCase):
             force=True, force_namespace=True
         )
 
+    def test_cleanup_skips_td_and_server_for_keep_and_reuse(self):
+        for strategy in ("keep", "reuse"):
+            with self.subTest(strategy=strategy):
+                test_case = mock.create_autospec(
+                    IsolatedXdsKubernetesTestCase, instance=True
+                )
+                test_case.server_strategy = strategy
+                test_case.resource_suffix = "static-1"
+                test_case.server_xds_port = 18080
+                test_case.force_cleanup = True
+                test_case.td = mock.Mock()
+                test_case.server_runner = mock.Mock()
+                cpp_runner = mock.Mock(name="cpp_runner")
+                test_case.client_runners = {"cpp": cpp_runner}
+
+                IsolatedXdsKubernetesTestCase.cleanup(test_case)
+
+                cpp_runner.cleanup.assert_called_once_with(
+                    force=True, force_namespace=True
+                )
+                test_case.td.cleanup.assert_not_called()
+                test_case.server_runner.cleanup.assert_not_called()
+
+    def test_start_test_servers_attaches_existing_in_reuse_mode(self):
+        test_case = mock.create_autospec(
+            RegularXdsKubernetesTestCase, instance=True
+        )
+        test_case.server_strategy = "reuse"
+        test_case.server_port = 8080
+        test_case.server_maintenance_port = 8080
+        test_case.server_xds_host = "psm-grpc-server"
+        test_case.server_xds_port = 18080
+        test_case.server_xds_authority = ""
+        mock_server = mock.Mock()
+        test_case.server_runner = mock.Mock()
+        test_case.server_runner.attach_existing.return_value = [mock_server]
+
+        servers = RegularXdsKubernetesTestCase.startTestServers(
+            test_case, replica_count=2
+        )
+
+        self.assertEqual(servers, [mock_server])
+        test_case.server_runner.attach_existing.assert_called_once_with(
+            replica_count=2, test_port=8080, maintenance_port=8080
+        )
+        test_case.server_runner.run.assert_not_called()
+        mock_server.set_xds_address.assert_called_once_with(
+            "psm-grpc-server", 18080, ""
+        )
+
 
 if __name__ == "__main__":
     absltest.main()

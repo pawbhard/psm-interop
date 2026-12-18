@@ -298,6 +298,41 @@ class KubernetesServerRunner(k8s_base_runner.KubernetesBaseRunner):
             secure_mode=secure_mode,
         )
 
+    def attach_existing(
+        self,
+        *,
+        test_port: int = DEFAULT_TEST_PORT,
+        maintenance_port: Optional[int] = None,
+        secure_mode: bool = False,
+        replica_count: int = 1,
+    ) -> List[XdsTestServer]:
+        """Attaches XdsTestServer handles to an already-running server."""
+        if not maintenance_port:
+            maintenance_port = self._get_default_maintenance_port(secure_mode)
+        logger.info(
+            'Attaching to existing xDS test server "%s" in namespace %s'
+            " (replica_count=%s)",
+            self.deployment_name,
+            self.k8s_namespace.name,
+            replica_count,
+        )
+        self.time_start_requested = dt.datetime.now(dt.timezone.utc)
+        self.namespace = self._reuse_namespace()
+        self.deployment = self.k8s_namespace.get_deployment(
+            self.deployment_name
+        )
+        if not self.deployment:
+            raise RuntimeError(
+                f"Existing server deployment {self.deployment_name!r} not found"
+                f" in namespace {self.k8s_namespace.name!r}."
+            )
+        return self._make_servers_for_deployment(
+            replica_count,
+            test_port=test_port,
+            maintenance_port=maintenance_port,
+            secure_mode=secure_mode,
+        )
+
     def _setup_csm_observability(self) -> None:
         # Create a PodMonitoring resource if CSM Observability is enabled
         # This is GMP (Google Managed Prometheus)

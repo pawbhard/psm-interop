@@ -39,28 +39,9 @@ class RoundRobinTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
 
     def test_round_robin(self) -> None:
         REPLICA_COUNT = 2
-
-        with self.subTest("00_create_health_check"):
-            self.td.create_health_check()
-
-        with self.subTest("01_create_backend_services"):
-            self.td.create_backend_service()
-
-        with self.subTest("02_create_url_map"):
-            self.td.create_url_map(self.server_xds_host, self.server_xds_port)
-
-        with self.subTest("03_create_target_proxy"):
-            self.td.create_target_proxy()
-
-        with self.subTest("04_create_forwarding_rule"):
-            self.td.create_forwarding_rule(self.server_xds_port)
-
-        test_servers: List[_XdsTestServer]
-        with self.subTest("05_start_test_servers"):
-            test_servers = self.startTestServers(replica_count=REPLICA_COUNT)
-
-        with self.subTest("06_add_server_backends_to_backend_services"):
-            self.setupServerBackends()
+        test_servers: List[_XdsTestServer] = self.setupClassicTdAndServers(
+            replica_count=REPLICA_COUNT
+        )
 
         test_clients: dict[str, _XdsTestClient]
         with self.subTest("07_start_test_client"):

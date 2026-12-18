@@ -998,6 +998,12 @@ class TrafficDirectorAppNetManager(TrafficDirectorManager):
         logger.debug("Loaded Mesh: %s", self.mesh)
         return self.mesh
 
+    def load_mesh(self) -> Mesh:
+        name = self.make_resource_name(self.MESH_NAME)
+        self.mesh = self.netsvc.get_mesh(name, location=self.region)
+        logger.debug("Loaded Mesh: %s", self.mesh)
+        return self.mesh
+
     def delete_mesh(self, force=False):
         if force:
             name = self.make_resource_name(self.MESH_NAME)

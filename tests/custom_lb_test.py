@@ -74,18 +74,15 @@ class CustomLbTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
         return False
 
     def test_custom_lb_config(self):
-        with self.subTest("0_create_health_check"):
-            self.td.create_health_check()
-
         # Configures a custom, test LB on the client to instruct the servers
         # to always respond with a specific error code.
         #
         # The first policy in the list is a non-existent one to verify that
         # the gRPC client can gracefully move down the list to the valid one
         # once it determines the first one is not available.
-        with self.subTest("1_create_backend_service"):
-            self.td.create_backend_service(
-                locality_lb_policies=[
+        test_server: _XdsTestServer = self.setupClassicTdAndServers(
+            backend_service_kwargs={
+                "locality_lb_policies": [
                     {
                         "customPolicy": {
                             "name": "test.ThisLoadBalancerDoesNotExist",
@@ -102,22 +99,8 @@ class CustomLbTest(xds_k8s_testcase.RegularXdsKubernetesTestCase):
                         }
                     },
                 ]
-            )
-
-        with self.subTest("2_create_url_map"):
-            self.td.create_url_map(self.server_xds_host, self.server_xds_port)
-
-        with self.subTest("3_create_target_proxy"):
-            self.td.create_target_proxy()
-
-        with self.subTest("4_create_forwarding_rule"):
-            self.td.create_forwarding_rule(self.server_xds_port)
-
-        with self.subTest("5_start_test_server"):
-            test_server: _XdsTestServer = self.startTestServers()[0]
-
-        with self.subTest("6_add_server_backends_to_backend_service"):
-            self.setupServerBackends()
+            }
+        )[0]
 
         with self.subTest("7_start_test_client"):
             test_clients: dict[str, _XdsTestClient] = self.startTestClients(
