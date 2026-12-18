@@ -1560,7 +1560,7 @@ class IsolatedXdsKubernetesTestCase(
         self, output_root: Optional[pathlib.Path] = None
     ) -> dict[str, pathlib.Path]:
         """Writes per-language sponge_log.xml and sponge_log.log files."""
-        root_dir = output_root or helpers_logs.log_dir_root()
+        root_dir = output_root or helpers_logs.log_get_root_dir()
         elapsed_s = max(
             0.0, time.monotonic() - self._multi_client_start_monotonic
         )

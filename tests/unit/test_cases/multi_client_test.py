@@ -204,9 +204,11 @@ class MultiClientFanOutTest(absltest.TestCase):
         self.assertCountEqual(step2_visited, [cpp_client, go_client])
 
         with tempfile.TemporaryDirectory() as tmpdir:
-            written = case._write_multi_client_sponge_reports(
-                output_root=pathlib.Path(tmpdir)
-            )
+            with mock.patch(
+                "framework.helpers.logs.log_get_root_dir",
+                return_value=pathlib.Path(tmpdir),
+            ):
+                written = case._write_multi_client_sponge_reports()
             self.assertCountEqual(written.keys(), ["cpp", "java", "go"])
 
             cpp_root = ET.parse(written["cpp"]).getroot()
