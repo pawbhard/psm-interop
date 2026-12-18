@@ -11,9 +11,12 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
+import pathlib
+import tempfile
 import threading
-import unittest
+import time
 from unittest import mock
+import xml.etree.ElementTree as ET
 
 from absl.testing import absltest
 
@@ -66,12 +69,13 @@ class ParseClientImagesTest(absltest.TestCase):
 
 
 class MultiClientFanOutTest(absltest.TestCase):
-    """Unit tests for multi-client start, check, and cleanup orchestration."""
+    """Unit tests for multi-client start, check, XML reporting, and cleanup."""
 
     def test_start_test_clients_single_client(self):
         test_case = mock.create_autospec(
             RegularXdsKubernetesTestCase, instance=True
         )
+        test_case.multi_client_mode = False
         runner = mock.Mock(name="default_runner")
         client = mock.Mock(name="default_client")
         test_case.client_runners = {"default": runner}
@@ -89,9 +93,25 @@ class MultiClientFanOutTest(absltest.TestCase):
             "xds:///test-server:8080", client_runner=runner
         )
 
-    def test_start_test_clients_parallel_fan_out(self):
+    def test_start_test_clients_parallel_and_isolates_startup_failure(self):
         test_case = mock.create_autospec(
             RegularXdsKubernetesTestCase, instance=True
+        )
+        test_case.multi_client_mode = True
+        test_case._multi_client_results = {
+            "cpp": {"steps": [], "errors": []},
+            "java": {"steps": [], "errors": []},
+            "go": {"steps": [], "errors": []},
+        }
+        test_case._record_client_pass.side_effect = (
+            lambda lang, step: RegularXdsKubernetesTestCase._record_client_pass(
+                test_case, lang, step
+            )
+        )
+        test_case._record_client_error.side_effect = (
+            lambda lang, step, exc: RegularXdsKubernetesTestCase._record_client_error(
+                test_case, lang, step, exc
+            )
         )
         runners = {
             "cpp": mock.Mock(name="cpp_runner"),
@@ -100,7 +120,6 @@ class MultiClientFanOutTest(absltest.TestCase):
         }
         clients_by_runner = {
             runners["cpp"]: mock.Mock(name="cpp_client"),
-            runners["java"]: mock.Mock(name="java_client"),
             runners["go"]: mock.Mock(name="go_client"),
         }
         test_case.client_runners = runners
@@ -110,6 +129,8 @@ class MultiClientFanOutTest(absltest.TestCase):
         def _fake_start(server_target, *, client_runner=None, **kwargs):
             del server_target, kwargs
             barrier.wait()
+            if client_runner is runners["java"]:
+                raise RuntimeError("java pod failed to start")
             return clients_by_runner[client_runner]
 
         test_case._start_test_client.side_effect = _fake_start
@@ -124,30 +145,15 @@ class MultiClientFanOutTest(absltest.TestCase):
             started,
             {
                 "cpp": clients_by_runner[runners["cpp"]],
-                "java": clients_by_runner[runners["java"]],
                 "go": clients_by_runner[runners["go"]],
             },
         )
-        self.assertEqual(test_case._start_test_client.call_count, 3)
+        self.assertEqual(len(test_case._multi_client_results["java"]["errors"]), 1)
+        self.assertEqual(len(test_case._multi_client_results["cpp"]["errors"]), 0)
+        self.assertEqual(len(test_case._multi_client_results["go"]["errors"]), 0)
 
-    def test_for_each_client_isolates_per_language_failures(self):
-        cpp_client = mock.Mock(name="cpp_client")
-        java_client = mock.Mock(name="java_client")
-        go_client = mock.Mock(name="go_client")
-        visited = []
-        lock = threading.Lock()
-
-        def _check(client):
-            with lock:
-                visited.append(client)
-            if client is java_client:
-                raise AssertionError("java failed")
-            if client is go_client:
-                raise RuntimeError("go crashed")
-
-        result = unittest.TestResult()
-
-        class _SubtestRunner(RegularXdsKubernetesTestCase):
+    def test_for_each_client_isolates_steps_and_writes_per_lang_xml(self):
+        class _DummyCase(RegularXdsKubernetesTestCase):
             @classmethod
             def setUpClass(cls):
                 pass
@@ -159,25 +165,69 @@ class MultiClientFanOutTest(absltest.TestCase):
                 pass
 
             def test_multi(self):
-                self.forEachClient(
-                    {
-                        "cpp": cpp_client,
-                        "java": java_client,
-                        "go": go_client,
-                    },
-                    "check_rpcs",
-                    _check,
-                )
+                pass
 
-        suite = unittest.TestSuite([_SubtestRunner("test_multi")])
-        suite.run(result)
+        case = _DummyCase("test_multi")
+        case.multi_client_mode = True
+        case.client_images = {
+            "cpp": "img/cpp:master",
+            "java": "img/java:master",
+            "go": "img/go:master",
+        }
+        case._multi_client_start_monotonic = time.monotonic()
+        case._multi_client_results = {
+            "cpp": {"steps": [], "errors": []},
+            "java": {"steps": [], "errors": []},
+            "go": {"steps": [], "errors": []},
+        }
 
-        self.assertCountEqual(visited, [cpp_client, java_client, go_client])
-        self.assertEqual(len(result.failures), 1)
-        failure_text = result.failures[0][1]
-        self.assertIn("2/3 client(s)", failure_text)
-        self.assertIn("java: AssertionError: java failed", failure_text)
-        self.assertIn("go: RuntimeError: go crashed", failure_text)
+        cpp_client = mock.Mock(name="cpp_client")
+        java_client = mock.Mock(name="java_client")
+        go_client = mock.Mock(name="go_client")
+        clients = {"cpp": cpp_client, "java": java_client, "go": go_client}
+
+        step2_visited = []
+        lock = threading.Lock()
+
+        def _step1(client):
+            if client is java_client:
+                raise AssertionError("java failed step1")
+
+        def _step2(client):
+            with lock:
+                step2_visited.append(client)
+
+        case.forEachClient(clients, "step1", _step1)
+        case.forEachClient(clients, "step2", _step2)
+
+        # Healthy clients still ran step2; failed java was skipped on step2.
+        self.assertCountEqual(step2_visited, [cpp_client, go_client])
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            written = case._write_multi_client_sponge_reports(
+                output_root=pathlib.Path(tmpdir)
+            )
+            self.assertCountEqual(written.keys(), ["cpp", "java", "go"])
+
+            cpp_root = ET.parse(written["cpp"]).getroot()
+            self.assertEqual(cpp_root.attrib["failures"], "0")
+            self.assertIsNone(cpp_root.find(".//failure"))
+
+            go_root = ET.parse(written["go"]).getroot()
+            self.assertEqual(go_root.attrib["failures"], "0")
+            self.assertIsNone(go_root.find(".//failure"))
+
+            java_root = ET.parse(written["java"]).getroot()
+            self.assertEqual(java_root.attrib["failures"], "1")
+            failure_el = java_root.find(".//failure")
+            self.assertIsNotNone(failure_el)
+            self.assertIn("step1: AssertionError: java failed step1", failure_el.attrib["message"])
+
+            java_log = (pathlib.Path(tmpdir) / "java" / "sponge_log.log").read_text(
+                encoding="utf-8"
+            )
+            self.assertIn("Result: FAILED", java_log)
+            self.assertIn("java failed step1", java_log)
 
     def test_cleanup_cleans_all_client_runners(self):
         test_case = mock.create_autospec(

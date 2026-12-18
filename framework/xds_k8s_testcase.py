@@ -19,11 +19,14 @@ import datetime as dt
 import enum
 import hashlib
 import logging
+import pathlib
 import re
 import signal
 import time
+import traceback
 from types import FrameType
 from typing import Any, Callable, Final, List, Optional, Tuple, Union
+import xml.etree.ElementTree as ET
 
 from absl import flags
 from absl.testing import absltest
@@ -34,6 +37,7 @@ from typing_extensions import TypeAlias, override
 from framework import xds_flags
 from framework import xds_k8s_flags
 from framework.helpers import grpc as helpers_grpc
+from framework.helpers import logs as helpers_logs
 from framework.helpers import rand as helpers_rand
 from framework.helpers import retryers
 from framework.helpers import skips
@@ -1380,6 +1384,8 @@ class IsolatedXdsKubernetesTestCase(
             self.resource_prefix, self.resource_suffix
         )
         self.client_runners: dict[str, KubernetesClientRunner] = {}
+        self._multi_client_start_monotonic: float = time.monotonic()
+        self._multi_client_results: dict[str, dict[str, Any]] = {}
         if self.multi_client_mode:
             for lang, image in self.client_images.items():
                 client_ns = KubernetesClientRunner.make_namespace_name(
@@ -1393,6 +1399,10 @@ class IsolatedXdsKubernetesTestCase(
                         enable_dualstack=self.enable_dualstack
                     ),
                 )
+                self._multi_client_results[lang] = {
+                    "steps": [],
+                    "errors": [],
+                }
             self.client_runner = next(iter(self.client_runners.values()))
         else:
             self.client_runner = self.initKubernetesClientRunner(
@@ -1472,17 +1482,48 @@ class IsolatedXdsKubernetesTestCase(
                 runner.logs_explorer_run_history_links()
             self.server_runner.logs_explorer_run_history_links()
 
-            # Fail if any of the pods restarted.
+            # Record any client pod restarts and emit per-language Sponge XML.
             for lang, restarts in client_restarts.items():
-                self.assertEqual(
-                    restarts,
-                    0,
-                    msg=(
+                if restarts != 0 and self.multi_client_mode:
+                    msg = (
                         f"Client ({lang}) container unexpectedly restarted"
-                        f" {restarts} times during test. In most cases, this"
-                        " is caused by the test client app crash."
-                    ),
-                )
+                        f" {restarts} times during test."
+                    )
+                    self._record_client_error(
+                        lang, "teardown_pod_restarts", AssertionError(msg)
+                    )
+
+            if self.multi_client_mode:
+                self._write_multi_client_sponge_reports()
+
+            # Fail if any of the pods restarted.
+            if self.multi_client_mode:
+                failed_langs = {
+                    lang: data["errors"]
+                    for lang, data in self._multi_client_results.items()
+                    if data["errors"]
+                }
+                if failed_langs:
+                    summary = "; ".join(
+                        f"{lang}: {errs[0][0]} ({errs[0][1]})"
+                        for lang, errs in failed_langs.items()
+                    )
+                    self.fail(
+                        f"Multi-client test failed for"
+                        f" {len(failed_langs)}/{len(self._multi_client_results)}"
+                        f" language(s): {summary}"
+                    )
+            else:
+                for lang, restarts in client_restarts.items():
+                    self.assertEqual(
+                        restarts,
+                        0,
+                        msg=(
+                            f"Client ({lang}) container unexpectedly restarted"
+                            f" {restarts} times during test. In most cases,"
+                            " this is caused by the test client app crash."
+                        ),
+                    )
             self.assertEqual(
                 server_restarts,
                 0,
@@ -1492,6 +1533,118 @@ class IsolatedXdsKubernetesTestCase(
                     " is caused by the test client app crash."
                 ),
             )
+
+    def _record_client_pass(self, lang: str, step_name: str) -> None:
+        if lang in self._multi_client_results:
+            self._multi_client_results[lang]["steps"].append(
+                f"[{step_name}] PASSED"
+            )
+
+    def _record_client_error(
+        self, lang: str, step_name: str, exc: BaseException
+    ) -> None:
+        if lang not in self._multi_client_results:
+            return
+        exc_summary = f"{type(exc).__name__}: {exc}"
+        tb_str = "".join(
+            traceback.format_exception(type(exc), exc, exc.__traceback__)
+        )
+        self._multi_client_results[lang]["steps"].append(
+            f"[{step_name}] FAILED: {exc_summary}"
+        )
+        self._multi_client_results[lang]["errors"].append(
+            (step_name, exc_summary, tb_str)
+        )
+
+    def _write_multi_client_sponge_reports(
+        self, output_root: Optional[pathlib.Path] = None
+    ) -> dict[str, pathlib.Path]:
+        """Writes per-language sponge_log.xml and sponge_log.log files."""
+        root_dir = output_root or helpers_logs.log_dir_root()
+        elapsed_s = max(
+            0.0, time.monotonic() - self._multi_client_start_monotonic
+        )
+        now_iso = dt.datetime.now(dt.timezone.utc).isoformat()
+        suite_name = type(self).__name__
+        method_name = getattr(self, "_testMethodName", "test")
+        classname = f"{type(self).__module__}.{suite_name}"
+
+        written: dict[str, pathlib.Path] = {}
+        for lang, data in self._multi_client_results.items():
+            lang_dir = root_dir / lang
+            lang_dir.mkdir(parents=True, exist_ok=True)
+            errors = data["errors"]
+            num_failures = 1 if errors else 0
+
+            testsuites = ET.Element(
+                "testsuites",
+                attrib={
+                    "name": "",
+                    "tests": "1",
+                    "failures": str(num_failures),
+                    "errors": "0",
+                    "time": f"{elapsed_s:.3f}",
+                    "timestamp": now_iso,
+                },
+            )
+            testsuite = ET.SubElement(
+                testsuites,
+                "testsuite",
+                attrib={
+                    "name": suite_name,
+                    "tests": "1",
+                    "failures": str(num_failures),
+                    "errors": "0",
+                    "time": f"{elapsed_s:.3f}",
+                    "timestamp": now_iso,
+                },
+            )
+            testcase = ET.SubElement(
+                testsuite,
+                "testcase",
+                attrib={
+                    "name": method_name,
+                    "status": "run",
+                    "result": "completed",
+                    "time": f"{elapsed_s:.3f}",
+                    "classname": classname,
+                    "timestamp": now_iso,
+                },
+            )
+            for step_name, exc_summary, tb_str in errors:
+                failure = ET.SubElement(
+                    testcase,
+                    "failure",
+                    attrib={"message": f"{step_name}: {exc_summary}"},
+                )
+                failure.text = tb_str
+
+            xml_path = lang_dir / "sponge_log.xml"
+            ET.ElementTree(testsuites).write(
+                xml_path, encoding="utf-8", xml_declaration=True
+            )
+
+            log_path = lang_dir / "sponge_log.log"
+            log_lines = [
+                f"Language: {lang}",
+                f"Client image: {self.client_images.get(lang, '')}",
+                f"Result: {'FAILED' if errors else 'PASSED'}",
+                "",
+                *data["steps"],
+            ]
+            for step_name, exc_summary, tb_str in errors:
+                log_lines.extend(
+                    ["", f"--- {step_name} ({exc_summary}) ---", tb_str]
+                )
+            log_path.write_text("\n".join(log_lines) + "\n", encoding="utf-8")
+            written[lang] = xml_path
+            logger.info(
+                "Wrote per-language Sponge report for %s: %s (%s)",
+                lang,
+                xml_path,
+                "FAILED" if errors else "PASSED",
+            )
+        return written
 
     def cleanup(self):
         self.td.cleanup(force=self.force_cleanup)
@@ -1630,7 +1783,7 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
     ) -> dict[str, XdsTestClient]:
         """Starts all configured test clients against test_server in parallel."""
         server_target = test_server.xds_uri
-        if len(self.client_runners) == 1:
+        if not self.multi_client_mode and len(self.client_runners) == 1:
             lang, runner = next(iter(self.client_runners.items()))
             return {
                 lang: self._start_test_client(
@@ -1652,7 +1805,16 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
                 for lang, runner in self.client_runners.items()
             }
             for lang, fut in future_by_lang.items():
-                started[lang] = fut.result()
+                try:
+                    started[lang] = fut.result()
+                    self._record_client_pass(lang, "start_test_client")
+                except BaseException as exc:  # pylint: disable=broad-except
+                    if not self.multi_client_mode:
+                        raise
+                    logger.error(
+                        "[start_test_client] Client (%s) FAILED: %s", lang, exc
+                    )
+                    self._record_client_error(lang, "start_test_client", exc)
         return started
 
     def forEachClient(
@@ -1661,8 +1823,8 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
         step_name: str,
         check_fn: Callable[[XdsTestClient], Any],
     ) -> None:
-        """Runs check_fn across all clients in parallel with per-client subtests."""
-        if len(test_clients) == 1:
+        """Runs check_fn across all healthy clients in parallel."""
+        if not self.multi_client_mode and len(test_clients) == 1:
             lang, client = next(iter(test_clients.items()))
             subtest_name = (
                 step_name if lang == "default" else f"{step_name}_{lang}"
@@ -1671,36 +1833,35 @@ class RegularXdsKubernetesTestCase(IsolatedXdsKubernetesTestCase):
                 check_fn(client)
             return
 
-        errors: dict[str, BaseException] = {}
+        active_clients = {
+            lang: client
+            for lang, client in test_clients.items()
+            if not self._multi_client_results.get(lang, {}).get("errors")
+        }
+        if not active_clients:
+            logger.warning(
+                "[%s] Skipping step: no healthy clients remaining", step_name
+            )
+            return
+
         with self.subTest(step_name):
             with futures.ThreadPoolExecutor(
-                max_workers=len(test_clients)
+                max_workers=len(active_clients)
             ) as executor:
                 future_by_lang = {
                     lang: executor.submit(check_fn, client)
-                    for lang, client in test_clients.items()
+                    for lang, client in active_clients.items()
                 }
                 for lang, fut in future_by_lang.items():
                     try:
                         fut.result()
-                        logger.info(
-                            "[%s] Client (%s) PASSED", step_name, lang
-                        )
+                        logger.info("[%s] Client (%s) PASSED", step_name, lang)
+                        self._record_client_pass(lang, step_name)
                     except BaseException as exc:  # pylint: disable=broad-except
                         logger.error(
                             "[%s] Client (%s) FAILED: %s", step_name, lang, exc
                         )
-                        errors[lang] = exc
-
-            if errors:
-                summary = "; ".join(
-                    f"{lang}: {type(exc).__name__}: {exc}"
-                    for lang, exc in errors.items()
-                )
-                raise AssertionError(
-                    f"{step_name} failed for {len(errors)}/{len(test_clients)}"
-                    f" client(s): {summary}"
-                )
+                        self._record_client_error(lang, step_name, exc)
 
 
 class AppNetXdsKubernetesTestCase(RegularXdsKubernetesTestCase):
